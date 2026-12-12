@@ -11,6 +11,9 @@ from pathlib import Path
 backend_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_dir))
 
+from app.core.config import settings
+settings.GEMINI_API_KEY = ""  # Deterministic offline tests without external LLM latency
+
 from app.services.rag.ingestion import ingest_document, chunk_text, extract_topics_from_text
 from app.services.rag.vector_store import vector_store
 from app.services.rag.quiz_agent import create_quiz
@@ -186,6 +189,84 @@ def test_storage_chunk_persistence_and_default_quiz():
     assert quiz.id == "quiz_demo_01"
     assert len(quiz.questions) == 4
 
+
+def test_api_endpoints_end_to_end_and_validation():
+    """Verify FastAPI endpoints, quiz submission persistence, and Pydantic input validation."""
+    from fastapi.testclient import TestClient
+    from app.core.config import settings
+    settings.GEMINI_API_KEY = ""
+    from app.main import app
+
+    with TestClient(app) as client:
+        # 1. Health check
+        r_health = client.get("/health")
+        assert r_health.status_code == 200
+        assert r_health.json()["status"] == "healthy"
+
+        # 2. Documents list
+        r_docs = client.get("/api/documents/list")
+        assert r_docs.status_code == 200
+        assert isinstance(r_docs.json(), list)
+
+        # 3. Quiz generation + validation bounds
+        r_bad_quiz = client.post("/api/quiz/generate", json={"num_questions": 100})
+        assert r_bad_quiz.status_code == 422
+
+        r_quiz = client.post("/api/quiz/generate", json={
+            "num_questions": 4,
+            "difficulty": "medium",
+            "include_handwritten": True
+        })
+        assert r_quiz.status_code == 200
+        quiz_data = r_quiz.json()
+        assert len(quiz_data["questions"]) == 4
+
+        # 4. Submit quiz to /api/grading/submit (verifies DataStorage & KnowledgeTracer persistence)
+        answers = []
+        for q in quiz_data["questions"]:
+            answers.append({
+                "question_id": q["id"],
+                "selected_option": q.get("correct_option") or "A",
+                "text_answer": "Backpropagation uses the chain rule to compute gradients across layers.",
+                "response_time_seconds": 22.5
+            })
+        r_grade = client.post("/api/grading/submit", json={
+            "quiz_id": quiz_data["id"],
+            "student_id": "test_e2e_student",
+            "answers": answers
+        })
+        assert r_grade.status_code == 200
+        grade_data = r_grade.json()
+        assert grade_data["quiz_id"] == quiz_data["id"]
+        assert len(grade_data["question_results"]) == 4
+
+        # 5. Analytics, study plan, MLOps, and tutor endpoints
+        r_mastery = client.get("/api/analytics/mastery/test_e2e_student")
+        assert r_mastery.status_code == 200
+
+        r_plan = client.get("/api/study-plan/test_e2e_student")
+        assert r_plan.status_code == 200
+        assert len(r_plan.json()["daily_schedule"]) >= 1
+
+        r_mlops = client.get("/api/mlops/experiments")
+        assert r_mlops.status_code == 200
+        assert len(r_mlops.json()["runs"]) >= 3
+
+        r_tutor = client.post("/api/tutor/chat", json={
+            "student_id": "test_e2e_student",
+            "message": "Explain backpropagation chain rule"
+        })
+        assert r_tutor.status_code == 200
+        assert "reply" in r_tutor.json()
+
+        # 6. Upload validation rejects unsupported file extensions
+        r_bad_upload = client.post(
+            "/api/documents/upload",
+            files={"file": ("malware.exe", b"binary", "application/octet-stream")}
+        )
+        assert r_bad_upload.status_code == 400
+
+
 if __name__ == "__main__":
     test_ingestion_and_chunking()
     test_vector_store_indexing()
@@ -194,4 +275,5 @@ if __name__ == "__main__":
     test_knowledge_tracing_and_study_plan()
     test_cnn_vision_evaluator()
     test_storage_chunk_persistence_and_default_quiz()
+    test_api_endpoints_end_to_end_and_validation()
     print("All core unit tests passed successfully!")

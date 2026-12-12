@@ -1,0 +1,20 @@
+{
+  "target_url": "http://127.0.0.1:8000",
+  "total_requests": 120,
+  "concurrency": 12,
+  "wall_time_sec": 14.054,
+  "throughput_rps": 8.54,
+  "error_count": 0,
+  "error_rate_pct": 0.0,
+  "status_counts": {
+    "200": 120
+  },
+  "latency_ms": {
+    "min": 110.87,
+    "avg": 1317.67,
+    "p50": 1002.12,
+    "p95": 4996.14,
+    "p99": 5063.11,
+    "max": 5682.91
+  }
+}

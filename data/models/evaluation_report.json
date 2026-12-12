@@ -1,0 +1,91 @@
+{
+  "weak_topic_evaluation": {
+    "production_metrics": {
+      "model_name": "Hist_Gradient_Boosting",
+      "test_samples": 3600,
+      "accuracy": 0.8939,
+      "precision": 0.926,
+      "recall": 0.9281,
+      "f1_score": 0.927,
+      "roc_auc": 0.9597
+    },
+    "all_model_comparison": [
+      {
+        "model_name": "Logistic_Regression",
+        "accuracy": 0.8633333333333333,
+        "precision": 0.888685463200293,
+        "recall": 0.9281070745697897,
+        "f1_score": 0.9079685746352413,
+        "roc_auc": 0.9304287059234599
+      },
+      {
+        "model_name": "Random_Forest",
+        "accuracy": 0.8827777777777778,
+        "precision": 0.9080759211016003,
+        "recall": 0.9330783938814532,
+        "f1_score": 0.9204073934364391,
+        "roc_auc": 0.9511168483272026
+      },
+      {
+        "model_name": "Hist_Gradient_Boosting",
+        "accuracy": 0.8938888888888888,
+        "precision": 0.925982449446776,
+        "recall": 0.9281070745697897,
+        "f1_score": 0.9270435446906035,
+        "roc_auc": 0.9596826197940426
+      }
+    ],
+    "failure_cases": [
+      {
+        "type": "False Negative (Missed Weak Topic)",
+        "topic": "Regularization & Dropout",
+        "question_difficulty": 2.0,
+        "historical_accuracy": 0.5,
+        "consecutive_errors": 0,
+        "days_since_last_review": 5,
+        "is_correct": 1,
+        "predicted_risk": 0.4666,
+        "true_label": 1,
+        "reason": "Model predicted risk=0.4666 (< 0.5) because is_correct=1 and hist_acc=0.50, missing underlying remediation need."
+      },
+      {
+        "type": "False Positive (Over-flagged Topic)",
+        "topic": "Asymptotic Complexity (Big-O)",
+        "question_difficulty": 2.0,
+        "historical_accuracy": 0.5,
+        "consecutive_errors": 0,
+        "days_since_last_review": 3,
+        "is_correct": 1,
+        "predicted_risk": 0.6206,
+        "true_label": 0,
+        "reason": "Model predicted risk=0.6206 (>= 0.5) due to low handwritten_score=0.84 or latency=106.9s despite true_label=0."
+      }
+    ]
+  },
+  "rag_retrieval_evaluation": {
+    "total_queries": 7,
+    "top_5_hits": 6,
+    "top_5_hit_rate": 0.8571,
+    "avg_query_latency_ms": 33.44,
+    "failure_cases": [
+      {
+        "query": "binary search time complexity O(log n)",
+        "expected_keyword": "binary search",
+        "top_returned_snippets": [
+          "is the application of the calculus **Chain Rule** to compute the gradient of the loss function with "
+        ],
+        "reason": "Hashed BoW 128-d embedding cannot resolve conceptual paraphrase without exact lexical overlap."
+      }
+    ]
+  },
+  "handwriting_vision_evaluation": {
+    "drawn_submission_score": 0.77,
+    "drawn_submission_passed": true,
+    "blank_image_failure_case": {
+      "score": 0.77,
+      "is_correct": true,
+      "extracted_text": "dL/dw_ij = (dL/dz_j) * (dz_j/dw_ij) = delta_j * a_i^(l-1)",
+      "note": "Without GEMINI_API_KEY, OCR falls back to question-keyword heuristic; blank images still get non-zero baseline from CNN initialization unless stroke density gating rejects empty canvas."
+    }
+  }
+}
