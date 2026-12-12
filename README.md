@@ -1,250 +1,259 @@
-# 🎓 End-to-End AI Tutor Platform
+# Leo+ — End-to-End AI Tutor Platform
 
-[![Python](https://img.shields.io/badge/Python-3.12-blue.svg?logo=python&logoColor=white)](https://python.org)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.110+-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
-[![React](https://img.shields.io/badge/React-18-61DAFB.svg?logo=react&logoColor=black)](https://react.dev)
-[![Vite](https://img.shields.io/badge/Vite-5.0-646CFF.svg?logo=vite&logoColor=white)](https://vitejs.dev)
-[![MLflow](https://img.shields.io/badge/MLflow-2.11+-0194E2.svg?logo=mlflow&logoColor=white)](https://mlflow.org)
-[![ChromaDB](https://img.shields.io/badge/ChromaDB-Vector_Store-orange.svg)](https://trychroma.com)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+An end-to-end multimodal AI tutoring web application that ingests a student's own study notes, generates grounded multi-format quizzes, grades typed and handwritten answers, predicts weak topics using an MLflow-tracked classifier, and builds a personalized remediation plan.
 
-> An enterprise-grade, multimodal AI Tutoring Platform that transforms lecture notes and textbooks into an adaptive, personalized learning experience. Featuring **RAG Knowledge Retrieval**, **Quiz-Generation Agents**, **Computer Vision/OCR Handwritten Answer Grading**, **MLflow-Tracked Weak-Topic Knowledge Tracing**, and an **Interactive Socratic AI Tutor**.
+- **Repository:** https://github.com/Udipto-Mondal/AI-Tutor-Platform
+- **Frontend Deployment (Vercel):** https://ai-tutor-platform-peach.vercel.app
+- **API Documentation:** [docs/API.md](docs/API.md) (and interactive Swagger at `/docs` when running the backend)
+- **AI Usage Disclosure:** [ai_usage.md](ai_usage.md)
+
+> **Deployment Note:** The Vercel link serves the React frontend (with client-side fallback support). Full server-side RAG indexing, PyTorch CNN grading, and MLflow weak-topic persistence require running the FastAPI backend via `docker-compose up` or deploying `render.yaml` to Render and pointing `frontend/vercel.json` to the active backend URL.
 
 ---
 
-## 🌟 System Architecture
+## 1. Problem Statement & Target Users
+
+### The Problem
+Students already collect large amounts of course material (lecture slides, PDFs, Markdown notes), yet turning those notes into effective self-testing and knowing what to revise next remains slow and fragmented:
+- Creating flashcards or practice questions manually takes significant time.
+- General-purpose chatbots often drift outside the student's syllabus, invent answers without citations, and do not track historical weaknesses across attempts.
+- Standard quiz platforms only accept multiple-choice or typed text, ignoring handwritten mathematical derivations and notebook photos.
+
+### Target Users
+- University and high-school STEM students (especially Computer Science and Engineering courses) studying from PDFs, lecture notes, and handwritten derivations.
+- Self-learners who want source-grounded quizzes and targeted revision schedules rather than generic study tips.
+
+### Functional Requirements
+1. **Document Ingestion & Retrieval (RAG):** Users can upload `.pdf`, `.md`, `.txt`, and `.docx` files; the backend validates, chunks, indexes them in ChromaDB, and supports inspection and permanent deletion.
+2. **Adaptive Quiz Generation:** Users can generate customizable quizzes (multiple choice, short answer, and handwritten derivation prompts) grounded in selected documents or topics.
+3. **Multimodal Answer Grading:** Users can submit typed answers, draw derivations on an HTML5 canvas, or upload notebook photos; the backend runs image preprocessing, PyTorch CNN feature analysis, optional Gemini Vision OCR, and rubric-based partial-credit grading.
+4. **Weak-Topic Prediction & Experiment Tracking:** Every graded attempt updates topic mastery and feeds an MLflow-tracked `HistGradientBoostingClassifier` (benchmarked against `LogisticRegression` and `RandomForest`) to estimate remediation risk.
+5. **Study Plan & Socratic Tutor:** Flagged weak topics are converted into a multi-day study schedule with flashcards and a Socratic chat tutor ("Leo") that gives progressive hints with source citations.
+
+### Potential & Impact
+By unifying note retrieval, handwritten derivation grading, and classical ML knowledge tracing in one workflow, students spend revision time specifically on concepts they are statistically likely to miss. The modular FastAPI + React + Docker architecture makes it straightforward to deploy on any VPS or cloud PaaS (Render, Railway, Fly.io) and later swap in multilingual dense embeddings or a trained IAM/EMNIST OCR backbone without rewriting the frontend.
+
+---
+
+## 2. System Architecture
 
 ```mermaid
-flowchart TD
-    subgraph UI ["Modern Frontend (React + Vite + Tailwind)"]
-        VaultUI["Knowledge Vault (PDF/MD Ingestion)"]
-        QuizUI["Adaptive Quiz & Test Studio"]
-        CanvasUI["Handwriting Canvas / Photo Upload"]
-        RadarUI["Student Mastery Radar"]
-        PlanUI["7-Day Adaptive Study Plan & Flashcards"]
-        MLOpsUI["MLflow Telemetry Dashboard"]
-        TutorUI["Socratic AI Tutor ('Leo')"]
+flowchart LR
+    User["Student (Desktop / Mobile Browser)"] --> Frontend["React + Vite + Tailwind UI (Nginx)"]
+    Frontend -->|"/api/* REST Proxy"| Backend["FastAPI Backend (Validation + Logging)"]
+
+    subgraph Core_Services ["Backend Subsystems"]
+        RAG["RAG Pipeline (PyPDF / Docx + ChromaDB)"]
+        Quiz["Quiz Agent (Gemini API / Context Heuristic)"]
+        Vision["Vision Grader (OpenCV + PyTorch CNN + Rubric)"]
+        ML["Weak-Topic Model (HistGradientBoosting + MLflow)"]
     end
 
-    subgraph Backend ["FastAPI Microservice Layer"]
-        subgraph RAG_Engine ["RAG & Knowledge Subsystem"]
-            Parser["Document Parser (PDF, TXT, MD, DOCX)"]
-            Chunker["Semantic Overlap Chunker"]
-            Chroma["Vector DB (ChromaDB / Hybrid BM25)"]
-            QuizAgent["Agentic Quiz Generator"]
-        end
-
-        subgraph Vision_Engine ["Computer Vision & Grading"]
-            Preproc["CV Preprocessing (Binarization, Deskew)"]
-            OCR["OCR & Handwritten Math Transcription"]
-            Rubric["Semantic Rubric Partial-Credit Grader"]
-        end
-
-        subgraph ML_Engine ["Knowledge Tracing & MLOps"]
-            FeatureStore["Student Interaction Feature Pipeline"]
-            WeakTopicModel["Gradient Boosting Weak-Topic Classifier"]
-            StudyRecommender["Adaptive Study Plan Engine"]
-            MLflow["MLflow Tracking & Model Registry"]
-        end
-    end
-
-    VaultUI --> Parser --> Chunker --> Chroma
-    Chroma --> QuizAgent --> QuizUI
-    QuizUI --> CanvasUI --> Preproc --> OCR --> Rubric
-    Rubric --> FeatureStore --> WeakTopicModel --> StudyRecommender --> PlanUI
-    WeakTopicModel --> RadarUI
-    FeatureStore --> MLflow --> MLOpsUI
-    Chroma --> TutorUI
+    Backend --> RAG
+    Backend --> Quiz
+    Backend --> Vision
+    Backend --> ML
+    RAG --> Quiz
+    Vision --> ML
+    ML --> Storage["JSON Store + SQLite MLflow DB"]
 ```
 
 ---
 
-## 🚀 Key Feature Highlights
-
-### 1. 📚 RAG Knowledge Vault & Hybrid Search
-- Ingests **PDF textbooks, Markdown files, Word documents, and lecture notes**.
-- Performs intelligent chunking with semantic overlap, metadata tagging, and topic extraction.
-- Dense semantic embeddings indexed in **ChromaDB** with hybrid keyword search fallback.
-
-### 2. ⚡ Agentic Quiz Generation Studio
-- Dynamic AI agent synthesizes multi-format assessments:
-  - **Multiple Choice Questions (MCQs)** with distractor generation.
-  - **Short-Answer Conceptual Questions** with keyword coverage analysis.
-  - **Handwritten Mathematical Derivations** with step-by-step point rubrics.
-- Adaptive difficulty scaling (Easy, Medium, Hard).
-
-### 3. ✍️ Multimodal Handwriting Lab & Computer Vision Grading
-- **Interactive HTML5 Drawing Canvas**: Draw equations, mathematical proofs, and architectural diagrams directly on screen with a digital pen/stylus.
-- **Photo Upload**: Supports uploading photos or scanned pages from physical notebooks.
-- **Computer Vision Pipeline**: Adaptive binarization, contrast normalization, stroke density analysis, and OCR transcription.
-- **Diagnostic Rubric Evaluator**: Compares student derivations against step-by-step criteria, granting partial credit and detecting misconceptions.
-
-### 4. 🧠 Knowledge Tracing & Weak-Topic Prediction (Classical ML + NLP)
-- Feature engineering extracts latency, error streaks, historical accuracy, forgetting curve decay factors, and handwritten scores.
-- Scikit-Learn & HistGradientBoosting Classifier predicts the probability of student concept failure.
-- Visual **Mastery Radar Chart** tracking concept competencies in real-time.
-
-### 5. 🔬 MLOps with MLflow
-- Full experiment tracking logging:
-  - Model architectures (`Hist_Gradient_Boosting`, `Random_Forest`, `Logistic_Regression`).
-  - Validation metrics: Accuracy, Precision, Recall, F1-Score, ROC-AUC.
-  - Artifacts: Confusion Matrices, ROC Curves, and production `.joblib` model binaries.
-- Model registry and telemetry dashboard built right into the web interface.
-
-### 6. 📅 7-Day Personalized Remediation Plan & Flashcards
-- Generates tailored daily micro-learning schedules focusing on flagged weak topics.
-- Interactive 3D flip flashcards for active recall and equation memorization.
-
-### 7. 🤖 Socratic AI Tutor ("Leo")
-- Interactive slide-over conversational tutor agent.
-- Scaffolds learning through progressive hints and inquiry rather than simply giving away solutions.
-- Grounded citations back to the student's indexed notes.
-
----
-
-## 🛠️ Technology Stack
+## 3. Tech Stack
 
 | Layer | Technologies |
 |---|---|
-| **Frontend** | React 18, Vite, TailwindCSS, Lucide React, HTML5 Canvas API, Canvas Confetti |
-| **Backend** | FastAPI, Uvicorn, Pydantic v2, Python 3.12 |
-| **Vector DB & RAG** | ChromaDB, Sentence-Transformers, PyPDF, Python-docx |
-| **Machine Learning & MLOps** | Scikit-Learn, LightGBM / HistGradientBoosting, MLflow, Pandas, NumPy, Matplotlib, Seaborn |
-| **Computer Vision** | Pillow (PIL), OpenCV, Gemini Multimodal Vision API (optional fallback) |
-| **DevOps & Containers** | Docker, Docker Compose, Git |
+| Frontend | React 18, Vite 5, Tailwind CSS, Lucide React, `pdfjs-dist`, HTML5 Canvas |
+| Backend API | FastAPI `0.141.1`, Uvicorn `0.52.4`, Pydantic `2.13.4`, Python `3.12.10` |
+| RAG & Document Parsing | ChromaDB `1.5.9`, `pypdf`, `python-docx`, local 128-d hashed embeddings |
+| Computer Vision | PyTorch `2.13.0` (`HandwritingMathCNN`), OpenCV `5.0.0.93`, Pillow `12.3.0`, Gemini Vision (optional) |
+| ML & Experiment Tracking | Scikit-Learn `1.9.0`, MLflow `3.15.1`, Pandas, NumPy, Joblib |
+| Containers & CI | Docker, Docker Compose, Nginx `1.27-alpine`, GitHub Actions |
 
 ---
 
-## 💻 Local Setup & Quickstart
+## 4. Quickstart & Running the Application
 
-### Prerequisites
-- Python 3.12+ (or 3.11)
-- Node.js 18+ and npm
-- Git
+### Option A: One-Command Docker Deployment (Recommended)
+Make sure Docker and Docker Compose are installed, then run from the repository root:
 
-### 1. Clone the Repository
 ```bash
-git clone https://github.com/Udipto-Mondal/ai-tutor-platform.git
-cd ai-tutor-platform
+# Optional: set GEMINI_API_KEY in .env if you want live Gemini LLM/Vision calls
+cp .env.example .env
+
+# Build and start both backend and frontend
+docker compose up --build
 ```
 
-### 2. Backend Setup
-```bash
-# Create and activate virtual environment
-python -m venv venv
+Once healthy:
+- **Web App:** `http://localhost:3000` (Nginx serves React and proxies `/api/*` and `/static/*` to the backend)
+- **Backend API:** `http://localhost:8000`
+- **Swagger UI:** `http://localhost:8000/docs`
+- **Health Check:** `http://localhost:8000/health`
 
-# Windows
+If `data/models/production_weak_topic_model.joblib` is not present inside the container on first boot, the FastAPI lifespan hook automatically runs `mlops/train_knowledge_model.py` so the ML model is ready without manual steps.
+
+### Option B: Local Development Setup
+
+#### 1. Backend
+```bash
+git clone https://github.com/Udipto-Mondal/AI-Tutor-Platform.git
+cd AI-Tutor-Platform
+
+python -m venv venv
+# Windows:
 .\venv\Scripts\activate
-# Linux/macOS
+# Linux/macOS:
 source venv/bin/activate
 
-# Install dependencies
 pip install -r backend/requirements.txt
-
-# (Optional) Set API keys in .env
 cp .env.example .env
-```
 
-### 3. Run Knowledge Tracing MLOps Pipeline
-Train the weak-topic prediction models and log runs to MLflow:
-```bash
+# Optional: retrain ML models and log runs to MLflow
 python mlops/train_knowledge_model.py
+
+# Start FastAPI
+uvicorn app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload
 ```
-*(Optional: View MLflow dashboard via `mlflow ui`)*
 
-### 4. Start the FastAPI Backend Server
-```bash
-# Using uvicorn with app-dir
-uvicorn app.main:app --app-dir backend --host 0.0.0.0 --port 8000 --reload
-
-# Or directly with Python
-python backend/app/main.py
-```
-API Documentation will be available at: `http://localhost:8000/docs`
-
-### 5. Frontend Setup
-In a new terminal:
+#### 2. Frontend
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
-Open your browser at: `http://localhost:5173`
+Open `http://localhost:5173`. Vite proxies `/api` and `/static` requests to `http://127.0.0.1:8000`.
 
 ---
 
-## 🐳 Docker Deployment
+## 5. API Documentation
 
-Run the entire full-stack application using Docker Compose:
+Every endpoint with concrete request/response JSON payloads and validation error examples is documented in [docs/API.md](docs/API.md).
 
+Summary of API groups:
+- `GET /health` — Service health check
+- `/api/documents/*` — Upload (`.pdf`, `.md`, `.txt`, `.docx`, max 20 MB), list, inspect chunks, delete, reload sample notes
+- `/api/quiz/*` — Generate and retrieve adaptive quizzes (`num_questions` 1–30, `easy` / `medium` / `hard`)
+- `/api/grading/*` — Grade full quiz submissions (`/submit`) or standalone handwritten drawings (`/grade-handwritten-direct`)
+- `/api/analytics/*` — Student mastery breakdown, radar telemetry, and weak-topic summaries
+- `/api/study-plan/*` — Generate, fetch, and toggle completion on personalized remediation tasks
+- `/api/tutor/chat` — Grounded Socratic AI tutor turn with citations
+- `/api/mlops/experiments` — MLflow model comparison metrics and plot artifacts
+
+---
+
+## 6. Model Evaluation, Baseline Comparison & Failure Cases
+
+Run the evaluation suite locally:
 ```bash
-docker-compose up --build
+python mlops/evaluate_system.py
 ```
-- **Web App**: `http://localhost:3000`
-- **Backend API**: `http://localhost:8000`
-- **Interactive Swagger Docs**: `http://localhost:8000/docs`
+Outputs are saved to `data/models/evaluation_report.json`.
+
+### Weak-Topic Prediction (3,600 held-out test records)
+`Logistic_Regression` serves as the simple linear baseline against tree-based ensembles tracked in MLflow (`mlops/train_knowledge_model.py`):
+
+| Model | Role | Accuracy | Precision | Recall | F1-Score | ROC-AUC |
+|---|---|---|---|---|---|---|
+| `Logistic_Regression` | Simple Baseline | 0.8633 | 0.8887 | 0.9281 | 0.9080 | 0.9304 |
+| `Random_Forest` | Tree Ensemble | 0.8828 | 0.9081 | 0.9331 | 0.9204 | 0.9511 |
+| `Hist_Gradient_Boosting` | Selected Production Model | **0.8939** | **0.9260** | 0.9281 | **0.9270** | **0.9597** |
+
+### RAG Retrieval & Vision Evaluation
+- **RAG Top-5 Hit Rate:** `6 / 7` queries (`85.71%`), average query latency `33.44 ms` on indexed sample materials.
+- **Handwriting Grader:** Drawn mathematical derivation with rubric keywords scored `0.77` (`is_correct: true`).
+
+### Observed Failure Cases
+1. **Weak-Topic Classifier False Negative:** On `Regularization & Dropout` (`difficulty=2.0`, `historical_accuracy=0.50`, `days_since_last_review=5`), the model predicted `risk=0.4666` (`< 0.50`) because the single latest attempt was correct (`is_correct=1`), missing the underlying remediation need.
+2. **Weak-Topic Classifier False Positive:** On `Asymptotic Complexity (Big-O)` (`difficulty=2.0`, `is_correct=1`), the model predicted `risk=0.6206` (`>= 0.50`) driven by higher response latency (`106.9s`), over-flagging a topic whose ground-truth label was `0`.
+3. **RAG Lexical Mismatch:** Querying `"binary search time complexity O(log n)"` across combined collections ranked a Chain Rule / Backpropagation chunk ahead of the expected snippet in Top-5 because the local 128-dimensional hashed bag-of-words embedder lacks dense semantic synonym matching.
+4. **Offline Handwriting Heuristic Without Vision API:** When `GEMINI_API_KEY` is unset and no typed fallback notes are provided, `HandwritingMathCNN` (which uses initialized prototype weights rather than IAM/EMNIST training) combined with question-keyword fallback returned `0.77` even on a blank white image. Full OCR accuracy requires setting `GEMINI_API_KEY` or adding stroke-density gating for empty canvases.
 
 ---
 
-## 🧪 Running Automated Tests
+## 7. System Requirements Estimate & Load Test Results
 
-Run the test suite covering RAG indexing, agents, vision grading, and ML prediction:
+### Estimated Hardware Requirements
+- **Minimum CPU / RAM (Local or Cloud Container):** 2 vCPU, 2 GB RAM (backend peak memory ~500–700 MB when loading PyTorch, ChromaDB, and Scikit-Learn; frontend Nginx container < 50 MB RAM).
+- **Disk:** ~1.5–2.0 GB for Python ML/CV dependencies (`torch`, `opencv-python-headless`, `chromadb`, `mlflow`) and local vector/model storage.
+- **GPU:** Not required; PyTorch `HandwritingMathCNN` and Scikit-Learn `HistGradientBoosting` run inference on CPU.
 
+### Load Test Results
+Executed `mlops/load_test.py` against a live local Uvicorn server (`http://127.0.0.1:8000`) across 6 mixed endpoints (`GET /health`, `/api/documents/list`, `/api/analytics/mastery/default_student`, `/api/study-plan/default_student`, `/api/mlops/experiments`, and `POST /api/quiz/generate`):
+
+| Metric | Measured Result |
+|---|---|
+| Total Requests | 120 |
+| Concurrency | 12 workers |
+| Wall Time | 14.054 s |
+| Throughput | 8.54 req/s |
+| HTTP 200 Responses | 120 / 120 (0.0% error rate) |
+| Latency (min / avg) | 110.87 ms / 1317.67 ms |
+| Latency (p50 / p95 / p99) | 1002.12 ms / 4996.14 ms / 5063.11 ms |
+
+Run it yourself against a running backend:
 ```bash
-pytest backend/tests -v
+python mlops/load_test.py --url http://127.0.0.1:8000 --requests 120 --concurrency 12
 ```
 
 ---
 
-## 📂 Project Directory Structure
+## 8. Testing & CI/CD
 
-```
-ai-tutor-platform/
+- **Backend Unit & API Integration Tests:**
+  ```bash
+  pytest backend/tests -v
+  ```
+  Covers document ingestion/chunking, ChromaDB indexing, adaptive quiz generation, vision preprocessing & CNN evaluation, knowledge tracing, study plan creation, FastAPI endpoint round-trips, and Pydantic/upload validation (`9/9` tests passing).
+- **Frontend Production Build:**
+  ```bash
+  cd frontend && npm run build
+  ```
+- **CI Pipeline:** `.github/workflows/ci.yml` runs `pytest backend/tests -v`, `npm ci && npm run build`, and `docker compose config -q` on every push and pull request to `main`.
+
+---
+
+## 9. Project Structure
+
+```text
+AI-Tutor-Platform/
+├── .github/workflows/ci.yml      # GitHub Actions CI pipeline
 ├── backend/
 │   ├── app/
-│   │   ├── api/                  # FastAPI REST Route handlers
-│   │   │   ├── routes_documents.py
-│   │   │   ├── routes_quiz.py
-│   │   │   ├── routes_grading.py
-│   │   │   ├── routes_analytics.py
-│   │   │   ├── routes_study_plan.py
-│   │   │   ├── routes_tutor.py
-│   │   │   └── routes_mlops.py
-│   │   ├── core/                 # Config & application settings
-│   │   ├── db/                   # Storage & persistence layer
-│   │   ├── models/               # Pydantic schemas & data models
-│   │   ├── services/
-│   │   │   ├── rag/              # Ingestion, ChromaDB & Quiz Agent
-│   │   │   ├── vision/           # Preprocessor & OCR Rubric Grader
-│   │   │   ├── ml/               # Knowledge Tracing & Study Plan
-│   │   │   └── agent/            # Socratic AI Tutor Engine
-│   │   └── main.py               # Application entrypoint
-│   ├── requirements.txt
-│   └── tests/                    # Pytest unit & integration tests
+│   │   ├── api/                  # FastAPI route modules (documents, quiz, grading, analytics, study_plan, tutor, mlops)
+│   │   ├── core/                 # Settings and structured logging configuration
+│   │   ├── db/                   # Persistent JSON storage layer
+│   │   ├── models/               # Pydantic v2 schemas with input validation
+│   │   ├── services/             # RAG, Vision/CNN, Knowledge Tracing, Study Plan, Socratic Tutor
+│   │   └── main.py               # FastAPI entrypoint & request logging middleware
+│   ├── tests/test_core.py        # Unit & API integration tests
+│   └── requirements.txt          # Pinned Python dependencies
 ├── data/
-│   ├── sample_materials/         # Built-in study notes (DL, Algorithms)
-│   ├── ml_data/                  # Interaction datasets
-│   └── models/                   # Serialized ML models & metadata
+│   ├── ml_data/                  # Train/test interaction datasets
+│   ├── models/                   # Trained joblib model, confusion matrices, ROC curves, evaluation/load reports
+│   └── sample_materials/         # Built-in Markdown study notes
+├── docs/API.md                   # Complete REST API documentation with JSON examples
 ├── frontend/
-│   ├── src/
-│   │   ├── components/           # React Glassmorphism components
-│   │   ├── App.jsx               # Main application container
-│   │   ├── index.css             # Design tokens & animations
-│   │   └── main.jsx
+│   ├── src/components/           # React UI views and canvas components
+│   ├── src/utils/                # Client PDF extractor, storage, fallback quiz generator
+│   ├── nginx.conf                # Nginx SPA + /api reverse proxy for Docker
 │   ├── package.json
-│   └── vite.config.js
+│   └── vercel.json               # Vercel rewrite rules
 ├── mlops/
-│   ├── generate_student_data.py  # Synthetic trajectory generator
-│   └── train_knowledge_model.py  # MLflow training & tracking pipeline
-├── docker-compose.yml
+│   ├── generate_student_data.py  # Synthetic IRT student interaction generator
+│   ├── train_knowledge_model.py  # MLflow training & model comparison pipeline
+│   ├── evaluate_system.py        # Metrics, baseline comparison & failure-case audit
+│   └── load_test.py              # Async HTTP concurrent load test
+├── ai_usage.md                   # AI tool usage disclosure
+├── docker-compose.yml            # Single-command full-stack orchestration
 ├── Dockerfile.backend
 ├── Dockerfile.frontend
-├── .env.example
-├── .gitignore
+├── render.yaml                   # Render deployment blueprint for backend
 └── README.md
 ```
 
 ---
 
-## 👤 Author
-- **Udipto Mondal** - [GitHub: @Udipto-Mondal](https://github.com/Udipto-Mondal)
+## Author
+- **Udipto Mondal** — [GitHub: @Udipto-Mondal](https://github.com/Udipto-Mondal)
