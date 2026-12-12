@@ -447,6 +447,9 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
       if (res.ok) {
         const data = await res.json();
         if (data && data.document) {
+          if (extractedContent?.fullText) {
+            await saveDocumentText(data.document.id, extractedContent);
+          }
           const mergedDoc = {
             ...newDoc,
             ...data.document,

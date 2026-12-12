@@ -63,8 +63,23 @@ Respond with:
             print(f"[SocraticTutor] Gemini call failed: {e}")
 
     # Heuristic Socratic responses based on intent detection
-    msg_lower = request.message.lower()
-    
+    msg_lower = request.message.lower().strip()
+    cleaned_msg = re.sub(r"[^\w\s\u0980-\u09FF]", "", msg_lower).strip()
+
+    if re.match(r"^(?:hi|hello|hey|greetings|hola|salam|sup|yo|হাই|হ্যালো|হে|সালাম|নমস্কার)\b", cleaned_msg) or len(cleaned_msg) <= 3:
+        is_bangla = bool(re.search(r"[\u0980-\u09FF]", request.message))
+        topic_name = request.current_topic or "your study notes"
+        return SocraticTutorResponse(
+            reply=(
+                f"হ্যালো! আমি লিও। আপনার \"{topic_name}\" নোটটি লোড করা আছে—যেকোনো টপিক নিয়ে প্রশ্ন করলে আমি ধাপে ধাপে সাহায্য করবো।"
+                if is_bangla
+                else f"Hey! I'm Leo, your AI study partner. \"{topic_name}\" is loaded—ask me any question about it and we'll work through it together."
+            ),
+            hints_provided=[],
+            citations=[],
+            follow_up_question=None,
+        )
+
     if any(k in msg_lower for k in ["how", "explain", "what", "কী", "কি", "কীভাবে", "কেমন", "বল", "কার", "বই"]):
         reply = (
             f"Great question! Let's break down this concept step-by-step using your uploaded notes.\n\n"

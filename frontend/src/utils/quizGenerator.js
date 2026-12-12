@@ -1104,7 +1104,7 @@ Return a STRICT JSON array of question objects with this schema:
 ]
 Output ONLY raw JSON array. No markdown fences.`;
 
-  const candidateModels = ['gemini-3.6-flash', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-1.5-flash'];
+  const candidateModels = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
   let res = null;
   for (const model of candidateModels) {
     try {

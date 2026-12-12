@@ -22,6 +22,28 @@ const INITIAL_MSG = {
   citations: ['Knowledge Vault'],
 };
 
+function renderInlineMarkdown(text) {
+  if (!text) return null;
+  // Parse **bold**, *italic*, and `code` cleanly without external dependencies
+  const tokens = String(text).split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`)/g);
+  return tokens.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={idx} className="font-semibold text-white">{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+      return <em key={idx} className="italic text-slate-200">{part.slice(1, -1)}</em>;
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return (
+        <code key={idx} className="px-1 py-0.5 rounded bg-blue-950/80 text-cyan-300 font-mono text-[11.5px]">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 function isGreetingMessage(str) {
   const cleaned = (str || '').trim().toLowerCase().replace(/[^\w\s\u0980-\u09FF]/g, '');
   return (
@@ -63,7 +85,7 @@ Return ONLY a valid JSON object matching this schema (no markdown fences):
   "follow_up": "Reflective follow-up question"
 }`;
 
-  const models = ['gemini-3.6-flash', 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-1.5-flash'];
+  const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
   let lastError = null;
 
   for (const model of models) {
@@ -236,20 +258,17 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
     if (isGreetingMessage(msg)) {
       const isBangla = /[\u0980-\u09FF]/.test(msg);
       const greetingReply = isBangla
-        ? `হ্যালো! আমি লিও, আপনার সোক্রেটিক এআই টিউটর।\n\nআমি দেখতে পাচ্ছি আপনার স্টাডি ম্যাটেরিয়াল হিসেবে **"${docTitle}"** সংযুক্ত রয়েছে।\n\nআজ আপনি এই ডকুমেন্টের কোন বিষয়টি নিয়ে আলোচনা করতে চান? যেকোনো প্রশ্ন করুন—আমি আপনাকে সরাসরি উত্তর না দিয়ে ধাপে ধাপে বিষয়টির মূল ধারণা বুঝিয়ে দেব!`
-        : `Hello! Great to have you here! I'm Leo, your Socratic AI Tutor.\n\nI see you have **"${docTitle}"** loaded in your workspace.\n\nWhat topic or question would you like to explore today? You can ask me to explain key principles, test your understanding, or work through a concept step by step!`;
+        ? `হ্যালো! আমি লিও, আপনার এআই স্টাডি পার্টনার। আপনার "${docTitle}" নোটটি খোলা আছে—কোনো বিষয় বুঝতে চাইলে বা অনুশীলন করতে চাইলে সরাসরি প্রশ্ন করুন।`
+        : `Hey! I'm Leo, your AI study partner. I can see "${docTitle}" is loaded—ask me anything about it or pick a quick prompt above to get started.`;
 
       setMessages((p) => [
         ...p,
         {
           role: 'assistant',
           content: greetingReply,
-          hints: [
-            isBangla ? 'ডকুমেন্টের মূল উদ্দেশ্য বা নির্দিষ্ট কোনো পরিচ্ছেদ নিয়ে প্রশ্ন করতে পারেন।' : 'Try asking about the main purpose or a specific section of this document.',
-            isBangla ? 'অথবা উপরের সাজেস্টেড প্রম্পট বাটনে ক্লিক করে দ্রুত শুরু করতে পারেন।' : 'Or click any of the suggested prompt buttons above to get started quickly.'
-          ],
-          citations: [docTitle],
-          follow_up: isBangla ? 'আজ কোন বিষয়টি দিয়ে শুরু করতে চান?' : 'Which part of the material should we explore first?'
+          hints: [],
+          citations: [],
+          follow_up: null
         }
       ]);
       setLoading(false);
@@ -366,7 +385,7 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
               <p className="text-sm font-semibold text-white leading-tight">Leo — AI Tutor</p>
               <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-950/80 text-blue-300 border border-blue-500/30 font-mono font-semibold flex items-center gap-1">
                 <Sparkles className="h-2.5 w-2.5 text-cyan-300" />
-                <span>{activeKey ? 'Gemini 3.6 Flash' : 'Socratic AI'}</span>
+                <span>{activeKey ? 'Gemini Flash' : 'Socratic AI'}</span>
               </span>
             </div>
             <p className="text-[11px] text-slate-400 truncate max-w-[210px]" title={docTitle}>
@@ -474,7 +493,7 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
                     }
               }
             >
-              <p className="whitespace-pre-wrap text-[13px]">{m.content}</p>
+              <p className="whitespace-pre-wrap text-[13px]">{renderInlineMarkdown(m.content)}</p>
 
               {/* Hints */}
               {m.hints?.length > 0 && (
