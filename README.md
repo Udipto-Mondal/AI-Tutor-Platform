@@ -3,11 +3,12 @@
 An end-to-end multimodal AI tutoring web application that ingests a student's own study notes, generates grounded multi-format quizzes, grades typed and handwritten answers, predicts weak topics using an MLflow-tracked classifier, and builds a personalized remediation plan.
 
 - **Repository:** https://github.com/Udipto-Mondal/AI-Tutor-Platform
-- **Frontend Deployment (Vercel):** https://ai-tutor-platform-peach.vercel.app
+- **Live Application (Vercel):** https://ai-tutor-platform-peach.vercel.app
+- **Backend API (Render):** https://ai-tutor-backend-zaqo.onrender.com
 - **API Documentation:** [docs/API.md](docs/API.md) (and interactive Swagger at `/docs` when running the backend)
 - **AI Usage Disclosure:** [ai_usage.md](ai_usage.md)
 
-> **Deployment Note:** The Vercel link serves the React frontend (with client-side fallback support). Full server-side RAG indexing, PyTorch CNN grading, and MLflow weak-topic persistence require running the FastAPI backend via `docker-compose up` or deploying `render.yaml` to Render and pointing `frontend/vercel.json` to the active backend URL.
+> **Deployment Note:** The Vercel frontend proxies `/api/*` and `/static/*` requests to the Render FastAPI backend (`https://ai-tutor-backend-zaqo.onrender.com`). Note that Render's free instance spins down after inactivity, so the first API request after idle time may take ~50 seconds to wake up.
 
 ---
 
