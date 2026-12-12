@@ -25,7 +25,7 @@ def extract_handwriting_with_gemini_vision(image_base64: str, question_context: 
         import google.generativeai as genai
         genai.configure(api_key=settings.GEMINI_API_KEY)
         try:
-            model = genai.GenerativeModel("gemini-3.6-flash")
+            model = genai.GenerativeModel("gemini-2.5-flash")
         except Exception:
             model = genai.GenerativeModel("gemini-1.5-flash")
         
@@ -49,7 +49,7 @@ Output strictly as a JSON object:
 }}
 Output ONLY valid JSON.
 """
-        response = model.generate_content([prompt, pil_img])
+        response = model.generate_content([prompt, pil_img], request_options={"timeout": 12})
         text = response.text.strip()
         text = re.sub(r"^```json\s*", "", text)
         text = re.sub(r"\s*```$", "", text)

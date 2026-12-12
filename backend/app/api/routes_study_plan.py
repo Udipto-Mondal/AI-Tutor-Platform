@@ -7,7 +7,9 @@ from fastapi import APIRouter, HTTPException
 from app.models.schemas import PersonalizedStudyPlan
 from app.services.ml.study_plan import build_personalized_study_plan
 from app.db.storage import storage
+from app.core.logging_config import get_logger
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/study-plan", tags=["Adaptive Study Plan"])
 
 class ToggleTaskRequest(BaseModel):

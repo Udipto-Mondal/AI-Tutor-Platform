@@ -46,6 +46,7 @@ data/chroma_db/
 # Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/.env
 frontend/.env.local
 scratch/
 .DS_Store

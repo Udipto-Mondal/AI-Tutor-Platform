@@ -2,25 +2,30 @@
 Quiz Generation & Management API Routes.
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from app.models.schemas import Quiz, QuizGenerationRequest
 from app.services.rag.quiz_agent import create_quiz
 from app.db.storage import storage
+from app.core.logging_config import get_logger
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/quiz", tags=["Quiz Generation Agent"])
 
 @router.post("/generate", response_model=Quiz)
 async def generate_quiz(request: QuizGenerationRequest):
+    """Generate an adaptive multi-format quiz grounded in indexed study notes."""
     try:
         quiz = create_quiz(request)
         storage.save_quiz(quiz)
+        logger.info("Generated quiz '%s' (%d questions, difficulty=%s)", quiz.id, len(quiz.questions), request.difficulty.value)
         return quiz
     except Exception as e:
+        logger.exception("Failed to generate quiz")
         raise HTTPException(status_code=500, detail=f"Failed to generate quiz: {str(e)}")
 
 @router.get("/generate", response_model=Quiz)
 async def generate_quiz_get(
-    num_questions: int = 5,
+    num_questions: int = Query(default=5, ge=1, le=30),
     difficulty: str = "medium",
     include_handwritten: bool = True,
     doc_id: str = None

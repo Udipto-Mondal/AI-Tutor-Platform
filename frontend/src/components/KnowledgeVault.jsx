@@ -148,9 +148,9 @@ function ChunksModal({ doc, chunks, onClose, onStartQuiz }) {
 
           <div className="flex items-center gap-2 shrink-0">
             <div className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/10 text-[11px] font-mono text-slate-300 border border-white/10">
-              <span>Model: <strong className="text-white">all-MiniLM-L6-v2</strong></span>
+              <span>Embedder: <strong className="text-white">FastLocal-128d</strong></span>
               <span>·</span>
-              <span>384-dim</span>
+              <span>ChromaDB Cosine</span>
             </div>
             <button
               onClick={onClose}

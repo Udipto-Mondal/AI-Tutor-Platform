@@ -9,10 +9,13 @@ from pathlib import Path
 from typing import Dict, List, Optional
 from datetime import datetime, timezone
 from app.core.config import settings
+from app.core.logging_config import get_logger
 from app.models.schemas import (
     DocumentInfo, DocumentChunk, Quiz, QuizGradeReport,
     TopicMasteryRecord, StudentMasteryReport, PersonalizedStudyPlan
 )
+
+logger = get_logger(__name__)
 
 class DataStorage:
     def __init__(self):
@@ -22,6 +25,9 @@ class DataStorage:
         self.docs_file = self.storage_dir / "documents.json"
         self.chunks_file = self.storage_dir / "chunks.json"
         self.quizzes_file = self.storage_dir / "quizzes.json"
+        self.submissions_file = self.storage_dir / "submissions.json"
+        self.mastery_file = self.storage_dir / "mastery.json"
+        self.study_plans_file = self.storage_dir / "study_plans.json"
         self.deleted_files_file = self.storage_dir / "deleted_files.json"
         
         self.documents: Dict[str, DocumentInfo] = {}
@@ -74,7 +80,8 @@ class DataStorage:
                     for s_id, topics in data.items():
                         self.student_mastery[s_id] = {}
                         for t_name, rec in topics.items():
-                            rec["last_reviewed"] = datetime.fromisoformat(rec["last_reviewed"])
+                            if rec.get("last_reviewed"):
+                                rec["last_reviewed"] = datetime.fromisoformat(rec["last_reviewed"])
                             self.student_mastery[s_id][t_name] = TopicMasteryRecord(**rec)
 
             if self.study_plans_file.exists():
@@ -84,7 +91,7 @@ class DataStorage:
                         plan["generated_at"] = datetime.fromisoformat(plan["generated_at"])
                         self.study_plans[s_id] = PersonalizedStudyPlan(**plan)
         except Exception as e:
-            print(f"Error loading stored state: {e}")
+            logger.warning("Error loading stored state: %s", e)
 
     def _seed_default_quiz_if_needed(self):
         """Ensure quiz_demo_01 is always registered for immediate frontend test taking & grading."""
@@ -297,6 +304,13 @@ class DataStorage:
                 rec.status = "In Progress"
             else:
                 rec.status = "Needs Remediation"
+        self._persist_mastery()
+
+    def save_student_mastery(self, report: StudentMasteryReport):
+        """Persist ML-updated student topic mastery records to disk."""
+        self.student_mastery[report.student_id] = {
+            rec.topic: rec for rec in report.topic_breakdown
+        }
         self._persist_mastery()
 
     def _persist_mastery(self):

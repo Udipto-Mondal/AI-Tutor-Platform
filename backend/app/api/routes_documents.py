@@ -13,31 +13,63 @@ from app.services.rag.ingestion import ingest_document
 from app.services.rag.vector_store import vector_store
 from app.db.storage import storage
 from app.core.config import settings
+from app.core.logging_config import get_logger
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/documents", tags=["Documents & RAG Vault"])
+
+ALLOWED_EXTENSIONS = {".pdf", ".md", ".markdown", ".txt", ".docx", ".doc"}
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
 
 @router.post("/upload", response_model=IngestionResponse)
 async def upload_document(file: UploadFile = File(...)):
+    """Upload, validate, chunk, and index a study document into ChromaDB."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Uploaded file must have a valid filename.")
+
+    safe_name = Path(file.filename).name
+    ext = Path(safe_name).suffix.lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported file type '{ext}'. Allowed: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
+        )
+
     try:
-        dest_path = settings.UPLOAD_DIR / file.filename
+        dest_path = settings.UPLOAD_DIR / safe_name
+        total_bytes = 0
         with open(dest_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-            
-        doc_info, chunks = ingest_document(dest_path, filename=file.filename)
+            while chunk := await file.read(1024 * 1024):
+                total_bytes += len(chunk)
+                if total_bytes > MAX_UPLOAD_BYTES:
+                    buffer.close()
+                    dest_path.unlink(missing_ok=True)
+                    raise HTTPException(status_code=413, detail="File exceeds 20 MB size limit.")
+                buffer.write(chunk)
+
+        if total_bytes == 0:
+            dest_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+        doc_info, chunks = ingest_document(dest_path, filename=safe_name)
         
         # If this filename was previously marked as deleted, restore it now that user uploaded it
-        storage.unmark_filename_deleted(file.filename)
+        storage.unmark_filename_deleted(safe_name)
         
         # Save to storage & index in vector DB
         storage.save_document(doc_info, chunks)
         vector_store.add_chunks(chunks)
+        logger.info("Ingested document '%s' (%d bytes, %d chunks)", safe_name, total_bytes, doc_info.num_chunks)
         
         return IngestionResponse(
             success=True,
             document=doc_info,
             message=f"Successfully ingested and indexed {doc_info.filename} ({doc_info.num_chunks} chunks)."
         )
+    except HTTPException:
+        raise
     except Exception as e:
+        logger.exception("Failed to ingest document '%s'", safe_name)
         raise HTTPException(status_code=500, detail=f"Failed to ingest document: {str(e)}")
 
 @router.get("/list", response_model=List[DocumentInfo])

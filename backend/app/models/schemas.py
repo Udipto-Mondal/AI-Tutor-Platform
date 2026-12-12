@@ -72,22 +72,22 @@ class Quiz(BaseModel):
 class QuizGenerationRequest(BaseModel):
     doc_ids: Optional[List[str]] = None
     topics: Optional[List[str]] = None
-    num_questions: int = 5
+    num_questions: int = Field(default=5, ge=1, le=30, description="Number of questions to generate (1-30)")
     difficulty: DifficultyLevel = DifficultyLevel.MEDIUM
     include_handwritten: bool = True
 
 # --- Submission & Grading Models ---
 class UserQuestionAnswer(BaseModel):
-    question_id: str
-    selected_option: Optional[str] = None
-    text_answer: Optional[str] = None
+    question_id: str = Field(..., min_length=1, max_length=128)
+    selected_option: Optional[str] = Field(default=None, max_length=16)
+    text_answer: Optional[str] = Field(default=None, max_length=8000)
     handwritten_image_base64: Optional[str] = None
-    response_time_seconds: float = 30.0
+    response_time_seconds: float = Field(default=30.0, ge=0.0, le=3600.0)
 
 class QuizSubmissionRequest(BaseModel):
-    quiz_id: str
-    student_id: str = "default_student"
-    answers: List[UserQuestionAnswer]
+    quiz_id: str = Field(..., min_length=1, max_length=128)
+    student_id: str = Field(default="default_student", min_length=1, max_length=128)
+    answers: List[UserQuestionAnswer] = Field(..., min_length=1)
 
 class QuestionGradeResult(BaseModel):
     question_id: str
@@ -167,9 +167,9 @@ class ChatMessage(BaseModel):
     timestamp: Optional[datetime] = None
 
 class SocraticTutorRequest(BaseModel):
-    student_id: str = "default_student"
-    message: str
-    current_topic: Optional[str] = None
+    student_id: str = Field(default="default_student", min_length=1, max_length=128)
+    message: str = Field(..., min_length=1, max_length=4000)
+    current_topic: Optional[str] = Field(default=None, max_length=256)
     context_chunks: Optional[List[str]] = None
     chat_history: List[ChatMessage] = []
 

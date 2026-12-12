@@ -231,7 +231,7 @@ export default function QuizStudio({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           doc_ids: activeDoc ? [activeDoc.id] : null,
-          topic: topic,
+          topics: topic ? [topic] : null,
           num_questions: count,
           difficulty: diff,
           include_handwritten: true
@@ -334,7 +334,7 @@ export default function QuizStudio({
     };
 
     try {
-      const res = await fetch('/api/grading/submit-quiz', {
+      const res = await fetch('/api/grading/submit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(submissionPayload)

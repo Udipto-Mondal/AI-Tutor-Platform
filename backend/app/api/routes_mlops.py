@@ -8,7 +8,9 @@ import json
 from pathlib import Path
 from fastapi import APIRouter
 from app.core.config import settings
+from app.core.logging_config import get_logger
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/mlops", tags=["MLOps & Experiment Tracking"])
 
 @router.get("/experiments")

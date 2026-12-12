@@ -1,5 +1,6 @@
 import os
 import sys
+import time
 from pathlib import Path
 from contextlib import asynccontextmanager
 
@@ -8,11 +9,12 @@ backend_dir = Path(__file__).resolve().parent.parent
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
+from app.core.logging_config import setup_logging, get_logger
 from app.api.routes_documents import router as doc_router, load_sample_materials
 from app.api.routes_quiz import router as quiz_router
 from app.api.routes_grading import router as grading_router
@@ -20,18 +22,34 @@ from app.api.routes_analytics import router as analytics_router
 from app.api.routes_study_plan import router as study_plan_router
 from app.api.routes_tutor import router as tutor_router
 from app.api.routes_mlops import router as mlops_router
+from app.services.ml.knowledge_tracing import knowledge_tracer
+
+setup_logging()
+logger = get_logger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Startup: Load sample materials into RAG store
-    print(f"[{settings.PROJECT_NAME}] Starting up...")
+    """Initialize sample RAG materials and ensure the production ML model is ready."""
+    logger.info("[%s] Starting up...", settings.PROJECT_NAME)
+    model_path = settings.MODELS_DIR / "production_weak_topic_model.joblib"
+    if not model_path.exists():
+        logger.info("[%s] Production ML model not found at %s; running training pipeline...", settings.PROJECT_NAME, model_path)
+        try:
+            mlops_dir = Path(__file__).resolve().parent.parent.parent / "mlops"
+            if str(mlops_dir) not in sys.path:
+                sys.path.insert(0, str(mlops_dir))
+            from train_knowledge_model import train_and_track_experiments
+            train_and_track_experiments()
+            knowledge_tracer._load_production_model()
+        except Exception as e:
+            logger.warning("[%s] Auto-training skipped: %s", settings.PROJECT_NAME, e)
     try:
         await load_sample_materials()
-        print(f"[{settings.PROJECT_NAME}] Sample materials loaded successfully.")
+        logger.info("[%s] Sample materials loaded successfully.", settings.PROJECT_NAME)
     except Exception as e:
-        print(f"[{settings.PROJECT_NAME}] Note: Sample materials auto-load notice: {e}")
+        logger.warning("[%s] Sample materials auto-load notice: %s", settings.PROJECT_NAME, e)
     yield
-    print(f"[{settings.PROJECT_NAME}] Shutting down...")
+    logger.info("[%s] Shutting down...", settings.PROJECT_NAME)
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -48,6 +66,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """Log HTTP request method, path, status code, and execution latency."""
+    start = time.perf_counter()
+    response = await call_next(request)
+    elapsed_ms = (time.perf_counter() - start) * 1000.0
+    logger.info("%s %s -> %d (%.1f ms)", request.method, request.url.path, response.status_code, elapsed_ms)
+    return response
 
 # Mount models / static artifacts if present
 if settings.MODELS_DIR.exists():

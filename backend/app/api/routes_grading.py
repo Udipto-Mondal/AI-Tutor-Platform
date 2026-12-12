@@ -5,7 +5,7 @@ Multi-Modal Grading & Handwritten Answer Evaluation API Routes.
 import uuid
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from fastapi import APIRouter, HTTPException
 
 from app.models.schemas import (
@@ -14,15 +14,17 @@ from app.models.schemas import (
 from app.services.vision.ocr_grader import grade_handwritten_submission, grade_mcq_or_short_answer
 from app.services.ml.knowledge_tracing import knowledge_tracer
 from app.db.storage import storage
+from app.core.logging_config import get_logger
 
+logger = get_logger(__name__)
 router = APIRouter(prefix="/grading", tags=["Grading & Vision Evaluation"])
 
 class DirectHandwrittenGradeRequest(BaseModel):
-    image_base64: str
-    question_text: str
-    topic: str = "Backpropagation & Gradients"
-    expected_answer: str = "dL/dw_ij = (dL/dz_j) * (dz_j/dw_ij) = delta_j * a_i^(l-1)"
-    fallback_text: Optional[str] = None
+    image_base64: str = Field(..., min_length=20)
+    question_text: str = Field(..., min_length=3, max_length=2000)
+    topic: str = Field(default="Backpropagation & Gradients", min_length=1, max_length=256)
+    expected_answer: str = Field(default="dL/dw_ij = (dL/dz_j) * (dz_j/dw_ij) = delta_j * a_i^(l-1)", max_length=2000)
+    fallback_text: Optional[str] = Field(default=None, max_length=4000)
 
 @router.post("/submit", response_model=QuizGradeReport)
 async def submit_and_grade_quiz(submission: QuizSubmissionRequest):
@@ -85,7 +87,17 @@ async def submit_and_grade_quiz(submission: QuizSubmissionRequest):
     # Save submission report and update knowledge tracking model
     storage.save_submission(report)
     current_profile = storage.get_student_mastery(submission.student_id)
-    knowledge_tracer.evaluate_submission_and_update_profile(report, current_profile)
+    updated_profile = knowledge_tracer.evaluate_submission_and_update_profile(report, current_profile)
+    storage.save_student_mastery(updated_profile)
+    logger.info(
+        "Graded quiz '%s' for student '%s': %.2f/%.2f (%.1f%%), weak_topics=%s",
+        submission.quiz_id,
+        submission.student_id,
+        report.overall_score,
+        report.max_score,
+        report.percentage,
+        report.weak_topics_flagged,
+    )
     
     return report
 

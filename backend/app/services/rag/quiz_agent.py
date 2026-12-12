@@ -27,7 +27,7 @@ def generate_quiz_with_llm(context_text: str, request: QuizGenerationRequest) ->
         import google.generativeai as genai
         genai.configure(api_key=settings.GEMINI_API_KEY)
         try:
-            model = genai.GenerativeModel("gemini-3.6-flash")
+            model = genai.GenerativeModel("gemini-2.5-flash")
         except Exception:
             model = genai.GenerativeModel("gemini-1.5-flash")
         
@@ -58,7 +58,7 @@ Format output strictly as a JSON array of question objects with this schema:
 ]
 Output ONLY valid JSON without markdown formatting.
 """
-        response = model.generate_content(prompt)
+        response = model.generate_content(prompt, request_options={"timeout": 12})
         text = response.text.strip()
         # Clean potential markdown fences
         text = re.sub(r"^```json\s*", "", text)

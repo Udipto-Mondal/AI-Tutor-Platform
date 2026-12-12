@@ -26,7 +26,7 @@ def run_socratic_tutor(request: SocraticTutorRequest) -> SocraticTutorResponse:
             import google.generativeai as genai
             genai.configure(api_key=settings.GEMINI_API_KEY)
             try:
-                model = genai.GenerativeModel("gemini-3.6-flash")
+                model = genai.GenerativeModel("gemini-2.5-flash")
             except Exception:
                 model = genai.GenerativeModel("gemini-1.5-flash")
             
@@ -50,7 +50,7 @@ Respond with:
 2. A progressive hint to nudge them forward.
 3. A reflective follow-up question.
 """
-            response = model.generate_content(prompt)
+            response = model.generate_content(prompt, request_options={"timeout": 12})
             reply = response.text.strip()
             
             return SocraticTutorResponse(
