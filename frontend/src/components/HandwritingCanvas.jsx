@@ -30,6 +30,7 @@ export default function HandwritingCanvas({
   const [uploadedPreview, setUploadedPreview] = useState(initialImage);
   const [evaluating, setEvaluating] = useState(false);
   const [evaluationResult, setEvaluationResult] = useState(null);
+  const [correctionText, setCorrectionText] = useState('');
 
   const colors = [
     { name: 'White', hex: '#ffffff' },
@@ -190,7 +191,7 @@ export default function HandwritingCanvas({
     reader.readAsDataURL(file);
   };
 
-  const handleDirectEvaluation = async () => {
+  const handleDirectEvaluation = async (correction = null) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const imageBase64 = uploadedPreview || canvas.toDataURL();
@@ -204,13 +205,15 @@ export default function HandwritingCanvas({
           image_base64: imageBase64,
           question_text: questionPrompt,
           topic: topic,
-          expected_answer: expectedAnswer
+          expected_answer: expectedAnswer,
+          fallback_text: typeof correction === 'string' && correction.trim() ? correction.trim() : null
         })
       });
 
       if (res.ok) {
         const data = await res.json();
         setEvaluationResult(data);
+        setCorrectionText(data.extracted_text || '');
       }
     } catch (e) {
       console.error('Grading error:', e);
@@ -399,18 +402,29 @@ export default function HandwritingCanvas({
             <span className={`text-xs px-2.5 py-1 rounded-full font-bold ${
               evaluationResult.is_correct ? 'bg-emerald-900/60 text-emerald-300 border border-emerald-700' : 'bg-amber-900/60 text-amber-300 border border-amber-700'
             }`}>
-              {evaluationResult.is_correct ? 'Concept Mastered' : 'Partial Credit'}
+              {evaluationResult.is_correct ? 'Concept Mastered' : (evaluationResult.score > 0 ? 'Partial Credit' : 'No Credit')}
             </span>
           </div>
 
-          {/* OCR Extracted Text */}
-          <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 text-xs space-y-1">
+          {/* What the grader read, editable so the student can correct it (proposal 5.3) */}
+          <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 text-xs space-y-2">
             <span className="text-[11px] font-mono text-slate-400 uppercase tracking-wider">
-              OCR Transcribed Formula / Steps:
+              What was read (correct it if it is wrong):
             </span>
-            <p className="font-mono text-blue-300 text-sm font-semibold">
-              {evaluationResult.extracted_text || "dL/dw_ij = delta_j * a_i^(l-1)"}
-            </p>
+            <textarea
+              value={correctionText}
+              onChange={(e) => setCorrectionText(e.target.value)}
+              rows={3}
+              placeholder={evaluationResult.extracted_text ? '' : 'Nothing could be read. Type what you wrote here.'}
+              className="w-full font-mono text-blue-300 text-sm bg-slate-950/70 border border-slate-700 rounded-md p-2"
+            />
+            <button
+              onClick={() => handleDirectEvaluation(correctionText)}
+              disabled={evaluating || !correctionText.trim()}
+              className="btn-primary text-xs py-1.5 px-3"
+            >
+              {evaluating ? 'Re-grading...' : 'Re-grade with my correction'}
+            </button>
           </div>
 
           {/* Rubric Breakdown List */}

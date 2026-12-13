@@ -171,6 +171,7 @@ class SocraticTutorRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=4000)
     current_topic: Optional[str] = Field(default=None, max_length=256)
     context_chunks: Optional[List[str]] = None
+    doc_ids: Optional[List[str]] = None  # restrict retrieval to these documents (the one open in the UI)
     chat_history: List[ChatMessage] = []
 
 class SocraticTutorResponse(BaseModel):

@@ -85,7 +85,7 @@ Return ONLY a valid JSON object matching this schema (no markdown fences):
   "follow_up": "Reflective follow-up question"
 }`;
 
-  const models = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
+  const models = ['gemini-3.5-flash-lite'];
   let lastError = null;
 
   for (const model of models) {
@@ -176,7 +176,8 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
   const inputRef  = useRef(null);
 
   // Active Gemini API key (loaded from .env via Vite or user-entered in drawer)
-  const envKey = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GEMINI_API_KEY) || '';
+  // Gemini now runs on the backend (server secret). Never bake a key into the public JS bundle.
+  const envKey = '';
   const activeKey = (localStorage.getItem('gemini_api_key') || envKey || '').trim();
 
   useEffect(() => {
@@ -316,6 +317,7 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
           student_id: 'default_student',
           message: msg,
           current_topic: docTitle,
+          doc_ids: primaryDoc ? [primaryDoc.id] : null,
           chat_history: messages.map((m) => ({ role: m.role, content: m.content })),
         }),
       });

@@ -10,5 +10,7 @@ services:
         value: 0.0.0.0
       - key: DEBUG
         value: "False"
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
       - key: GEMINI_API_KEY
         sync: false

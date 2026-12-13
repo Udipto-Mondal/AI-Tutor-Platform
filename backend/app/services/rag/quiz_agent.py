@@ -1,321 +1,312 @@
 """
 Quiz Generation Agent.
-Synthesizes adaptive quizzes from retrieved knowledge chunks.
-Supports MCQs, Short Answers, and Handwritten Derivation questions with step-by-step rubrics.
+Builds quizzes from the selected document's own chunks.
+
+  * With GEMINI_API_KEY set on the server: Gemini writes the questions from
+    labelled passages, each question cites the passage it came from, and a
+    check step drops malformed questions.
+  * Without a key: a template generator builds fill-in-the-blank MCQs and
+    "explain from your notes" questions from cleaned sentences, with the real
+    source passage stored as the expected answer.
+
+Every question records the chunk ids it came from in `source_chunks`.
 """
 
-import os
 import re
-import json
 import uuid
 import random
-from typing import List, Optional
+from collections import Counter
+from typing import Dict, List, Optional, Tuple
 from datetime import datetime, timezone
 
 from app.models.schemas import (
     Quiz, QuizQuestion, QuestionOption, RubricItem,
-    QuestionType, DifficultyLevel, QuizGenerationRequest
+    QuestionType, DifficultyLevel, QuizGenerationRequest, DocumentChunk
 )
 from app.services.rag.vector_store import vector_store
-from app.core.config import settings
+from app.services.llm import generate_json, llm_available
+from app.services.text_grading import content_words
 
-def generate_quiz_with_llm(context_text: str, request: QuizGenerationRequest) -> Optional[List[QuizQuestion]]:
-    if not settings.GEMINI_API_KEY:
-        return None
-        
-    try:
-        import google.generativeai as genai
-        genai.configure(api_key=settings.GEMINI_API_KEY)
-        try:
-            model = genai.GenerativeModel("gemini-2.5-flash")
-        except Exception:
-            model = genai.GenerativeModel("gemini-1.5-flash")
-        
-        prompt = f"""You are an expert AI Tutor. Based on the following study materials, create an adaptive quiz with {request.num_questions} questions.
-Difficulty level: {request.difficulty.value}
-Include handwritten derivation/math problem: {request.include_handwritten}
-
-Context Material:
-{context_text[:4000]}
-
-Format output strictly as a JSON array of question objects with this schema:
-[
-  {{
-    "question_type": "mcq" | "short_answer" | "handwritten_derivation",
-    "topic": "string",
-    "difficulty": "{request.difficulty.value}",
-    "question_text": "clear problem statement",
-    "options": [{{"key": "A", "text": "... "}}, {{"key": "B", "text": "..."}}, ...],  // only if mcq
-    "correct_option": "A", // only if mcq
-    "expected_answer": "complete model solution",
-    "explanation": "why this is the right answer",
-    "rubric": [
-      {{"criterion": "Step 1 accuracy", "points": 0.4, "description": "..."}},
-      {{"criterion": "Formula application", "points": 0.4, "description": "..."}},
-      {{"criterion": "Final result", "points": 0.2, "description": "..."}}
-    ]
-  }}
-]
-Output ONLY valid JSON without markdown formatting.
-"""
-        response = model.generate_content(prompt, request_options={"timeout": 12})
-        text = response.text.strip()
-        # Clean potential markdown fences
-        text = re.sub(r"^```json\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-        
-        raw_items = json.loads(text)
-        questions = []
-        for item in raw_items:
-            q_id = f"q_{uuid.uuid4().hex[:6]}"
-            q_type = QuestionType(item.get("question_type", "mcq"))
-            options = [QuestionOption(**opt) for opt in item.get("options", [])] if item.get("options") else None
-            rubric = [RubricItem(**r) for r in item.get("rubric", [])] if item.get("rubric") else None
-            
-            questions.append(QuizQuestion(
-                id=q_id,
-                question_type=q_type,
-                topic=item.get("topic", "General"),
-                difficulty=request.difficulty,
-                question_text=item.get("question_text", ""),
-                options=options,
-                correct_option=item.get("correct_option"),
-                expected_answer=item.get("expected_answer", ""),
-                explanation=item.get("explanation", ""),
-                rubric=rubric,
-                source_chunks=[]
-            ))
-        return questions
-    except Exception as e:
-        print(f"[QuizAgent] LLM generation error: {e}, falling back to template agent.")
-        return None
-
-def generate_heuristic_quiz(context_text: str, request: QuizGenerationRequest) -> List[QuizQuestion]:
-    """Content-aware quiz generator: builds questions from the actual document context text.
-    Falls back to generic Deep Learning questions only if no meaningful context was retrieved."""
-    
-    # --- If we have real document context, generate document-specific questions ---
-    if context_text and len(context_text.strip()) > 200:
-        return _generate_from_context(context_text, request)
-    
-    # --- Generic fallback (no doc uploaded / no chunks in vector store) ---
-    return _generate_default_dl_quiz(request)
+ALL_TOPICS_LABELS = {"all chapters & topics", "সকল অধ্যায় ও সামগ্রিক বিষয়বস্তু"}
 
 
-def _extract_sentences(text: str) -> List[str]:
-    """Split text into clean sentences, supporting both Latin and Bengali scripts."""
-    # Split on sentence-ending punctuation or Bengali danda (।) or newline
-    raw = re.split(r'(?<=[।.!?])\s+|\n', text)
-    sentences = []
-    for s in raw:
-        s = s.strip()
-        if len(s.split()) >= 6:   # at least 6 words to be a meaningful sentence
-            sentences.append(s)
-    return sentences
-
+# ───────────────────────── text cleaning ─────────────────────────
 
 def _clean_text(text: str) -> str:
-    """Strip LaTeX, markdown formatting, and special characters for clean display."""
+    """Strip page markers, LaTeX, markdown and spaced-out headers for clean display."""
     if not text:
         return text
-    # Remove LaTeX block math: $$...$$
-    text = re.sub(r'\$\$[^$]+\$\$', '', text)
-    # Remove LaTeX inline math: $...$
-    text = re.sub(r'\$[^$\n]+\$', '', text)
-    # Remove markdown bold: **text**
-    text = re.sub(r'\*{1,3}([^*]+)\*{1,3}', r'\1', text)
-    # Remove markdown headings: ## Heading
-    text = re.sub(r'^#{1,6}\s+', '', text, flags=re.MULTILINE)
-    # Remove markdown links: [text](url)
-    text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
-    # Remove backticks
-    text = re.sub(r'`+([^`]+)`+', r'\1', text)
-    # Collapse multiple spaces / dashes
-    text = re.sub(r'[-_]{2,}', ' ', text)
-    text = re.sub(r'\s{2,}', ' ', text)
+    text = re.sub(r"-{2,}\s*Page\s*\d+\s*-{2,}", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b\d+\s*\|\s*(?:[A-Za-z]\s){3,}[A-Za-z]?\b", " ", text)   # "10 | P a g e"
+    text = re.sub(r"\$\$[^$]+\$\$", "", text)
+    text = re.sub(r"\$[^$\n]+\$", "", text)
+    text = re.sub(r"\*{1,3}([^*]+)\*{1,3}", r"\1", text)
+    text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"`+([^`]+)`+", r"\1", text)
+    text = re.sub(r"[-_=]{2,}", " ", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
     return text.strip()
 
 
-def _get_topic_from_chunk(chunk_text: str, fallback: str = "Document Content") -> str:
-    """Best-effort clean topic label from a text chunk."""
-    first_line = chunk_text.strip().splitlines()[0][:80] if chunk_text.strip() else ""
-    cleaned = _clean_text(first_line)
-    if cleaned and len(cleaned.split()) <= 12 and len(cleaned) > 4:
-        return cleaned
-    return fallback
+def _headings(text: str) -> List[str]:
+    return [h.strip() for h in re.findall(r"^#{1,4}\s+(.+)$", text or "", flags=re.MULTILINE)]
+
+
+def _looks_like_sentence(s: str) -> bool:
+    words = s.split()
+    if not (6 <= len(words) <= 45):
+        return False
+    letters = sum(ch.isalpha() for ch in s)
+    if letters < 0.6 * len(s.replace(" ", "")):
+        return False                        # mostly digits/symbols: page numbers, tables, formulas
+    if not re.search(r"[.!?।]$", s) and len(words) < 10:
+        return False                        # short line without an ending: a heading
+    if sum(1 for w in words if len(w) == 1) > len(words) * 0.4:
+        return False                        # "P a g e" style spaced letters
+    return True
+
+
+def _sentences_with_source(chunks: List[DocumentChunk]) -> List[Tuple[str, DocumentChunk]]:
+    out, seen = [], set()
+    for c in chunks:
+        # Headings and page markers sit on their own lines in the source; split on them first.
+        for block in re.split(r"\n+|(?<=[.!?।])\s+", c.content):
+            s = _clean_text(block)
+            if s and s not in seen and _looks_like_sentence(s):
+                seen.add(s)
+                out.append((s, c))
+    return out
+
+
+def _topic_for(chunk: DocumentChunk, request_topic: Optional[str]) -> str:
+    if request_topic and request_topic.strip().lower() not in ALL_TOPICS_LABELS:
+        return request_topic.strip()[:80]
+    hs = _headings(chunk.content)
+    if hs:
+        return _clean_text(hs[0])[:80]
+    name = re.sub(r"\.(pdf|md|txt|docx?)$", "", chunk.doc_name or "Study notes", flags=re.IGNORECASE)
+    return name.replace("_", " ").strip()[:80] or "Study notes"
+
+
+# ───────────────────────── LLM path ─────────────────────────
+
+def generate_quiz_with_llm(chunks: List[DocumentChunk], request: QuizGenerationRequest) -> Optional[List[QuizQuestion]]:
+    if not llm_available() or not chunks:
+        return None
+
+    labelled = {f"P{i+1}": c for i, c in enumerate(chunks)}
+    context = "\n\n".join(f"[{label}] {_clean_text(c.content)[:1500]}" for label, c in labelled.items())
+    want_hw = "Make exactly one question of type handwritten_derivation (a worked, step-by-step answer)." \
+        if request.include_handwritten else "Do not use handwritten_derivation."
+    topic_hint = (request.topics or [""])[0]
+
+    data = generate_json(f"""You are an expert tutor writing a quiz strictly from the student's notes below.
+Write {request.num_questions} questions, difficulty "{request.difficulty.value}". {want_hw}
+Mix mcq and short_answer. Focus topic (if any): "{topic_hint}".
+Rules:
+- Every question must be answerable from ONE passage; give that passage label in "source".
+- MCQ: exactly 4 options A-D, one clearly correct, distractors plausible for this subject.
+- Never use page numbers, headers or formatting as an answer.
+- "expected_answer" is a complete model answer in plain sentences (this is what answers are marked against).
+- "topic" is a short concept name (2-5 words), not a sentence.
+- Write in the same language as the notes.
+
+Notes:
+{context[:12000]}
+
+Reply ONLY with a JSON array of objects:
+{{"question_type": "mcq"|"short_answer"|"handwritten_derivation", "topic": "...", "question_text": "...",
+ "options": [{{"key":"A","text":"..."}}, ...], "correct_option": "A", "expected_answer": "...",
+ "explanation": "...", "source": "P1",
+ "rubric": [{{"criterion":"...","points":0.5,"description":"..."}}]}}""", timeout=45)
+
+    if not isinstance(data, list):
+        return None
+
+    questions: List[QuizQuestion] = []
+    for item in data:
+        try:
+            q_type = QuestionType(item.get("question_type", "mcq"))
+            text = str(item.get("question_text", "")).strip()
+            expected = str(item.get("expected_answer", "")).strip()
+            src = labelled.get(str(item.get("source", "")).strip().strip("[]"))
+            options = None
+            correct = None
+            if q_type == QuestionType.MCQ:
+                options = [QuestionOption(key=str(o["key"]).strip().upper()[:1], text=str(o["text"]).strip())
+                           for o in item.get("options", [])]
+                correct = str(item.get("correct_option", "")).strip().upper()[:1]
+                # Check step: reject malformed MCQs
+                if len(options) != 4 or correct not in {o.key for o in options} or \
+                        len({o.text.lower() for o in options}) != 4:
+                    continue
+            if len(text) < 10 or len(expected) < 3:
+                continue
+            rubric = None
+            if item.get("rubric") and q_type != QuestionType.MCQ:
+                rubric = [RubricItem(criterion=str(r.get("criterion", "Criterion")),
+                                     points=float(r.get("points", 0.5)),
+                                     description=str(r.get("description", ""))) for r in item["rubric"]]
+            questions.append(QuizQuestion(
+                id=f"q_{uuid.uuid4().hex[:6]}",
+                question_type=q_type,
+                topic=str(item.get("topic") or (src and _topic_for(src, topic_hint)) or "Study notes")[:80],
+                difficulty=request.difficulty,
+                question_text=text,
+                options=options,
+                correct_option=correct,
+                expected_answer=expected,
+                explanation=str(item.get("explanation", "")).strip() or expected,
+                rubric=rubric,
+                source_chunks=[src.id] if src else [],
+            ))
+        except Exception as e:
+            print(f"[QuizAgent] Skipping malformed LLM question: {e}")
+
+    if len(questions) < request.num_questions:
+        print(f"[QuizAgent] LLM returned {len(questions)}/{request.num_questions} valid questions; topping up from templates.")
+        questions += _generate_from_chunks(chunks, request)[: request.num_questions - len(questions)]
+    return questions[: request.num_questions]
+
+
+# ───────────────────────── template path ─────────────────────────
+
+_COMMON = set("""
+about above across after again against along already also although always among another answer around because become before
+being below between beyond both called cannot could different during early either enough every example first following found
+further given great however important include including instead large later least level little local makes making many might
+model more most much must never number often order other others over part place point possible present process rather really
+result same second several should show shown since small some something still such system take taken than that their them
+then there therefore these they thing things think this those though three through under until upon used using various very
+what when where whether which while whole within without world would years""".split())
+
+
+def _key_terms(sentences: List[str]) -> List[str]:
+    """Distinctive terms in the notes (used as blanks and MCQ options): technical words first."""
+    counts = Counter()
+    for s in sentences:
+        for w in set(re.findall(r"[A-Za-z][A-Za-z0-9\-]{3,}|[\u0980-\u09FF]{3,}", s)):
+            if w.lower() in _COMMON or w.lower() in {"the", "and", "with", "from", "into", "have", "were", "been"}:
+                continue
+            counts[w] += 1
+
+    def weight(w: str) -> float:
+        technical = (any(ch.isupper() for ch in w[1:]) or any(ch.isdigit() for ch in w) or "-" in w
+                     or len(w) >= 8 or any("\u0980" <= ch <= "\u09FF" for ch in w))
+        return counts[w] * (2.0 if technical else 1.0) + (0.5 if len(w) >= 6 else 0.0)
+
+    return sorted(counts, key=weight, reverse=True)[:60]
+
+
+def _sections(chunks: List[DocumentChunk]) -> List[Tuple[str, str, DocumentChunk]]:
+    """(heading, body, chunk) for every markdown-style section with real sentences in it."""
+    out = []
+    for c in chunks:
+        parts = re.split(r"(?m)^#{1,4}\s+(.+)$", c.content)
+        for i in range(1, len(parts) - 1, 2):
+            heading = _clean_text(parts[i])[:80]
+            body_sents = [_clean_text(x) for x in re.split(r"\n+|(?<=[.!?।])\s+", parts[i + 1])]
+            body = " ".join(x for x in body_sents if x and _looks_like_sentence(x))
+            if heading and len(body.split()) >= 12:
+                out.append((heading, body, c))
+    return out
+
+
+def generate_heuristic_quiz(context_text: str, request: QuizGenerationRequest) -> List[QuizQuestion]:
+    """Kept for backward compatibility: builds a quiz from plain text."""
+    if context_text and len(context_text.strip()) > 200:
+        fake = DocumentChunk(id="ctx_chunk_000", doc_id="ctx", doc_name="notes", chunk_index=0,
+                             content=context_text, metadata={})
+        qs = _generate_from_chunks([fake], request)
+        if qs:
+            return qs
+    return _generate_default_dl_quiz(request)
+
+
+def _generate_from_chunks(chunks: List[DocumentChunk], request: QuizGenerationRequest) -> List[QuizQuestion]:
+    pairs = _sentences_with_source(chunks)
+    if len(pairs) < 3:
+        return []
+    sentences = [s for s, _ in pairs]
+    is_bangla = any("ঀ" <= ch <= "৿" for ch in " ".join(sentences[:20]))
+    terms = _key_terms(sentences)
+    request_topic = (request.topics or [None])[0]
+
+    random.shuffle(pairs)
+    sections = _sections(chunks)
+    random.shuffle(sections)
+    questions: List[QuizQuestion] = []
+    used = set()
+    needed = max(1, request.num_questions)
+    hw_done = not request.include_handwritten
+
+    def passage_around(chunk: DocumentChunk, sentence: str) -> str:
+        """The sentence plus its neighbours from the same chunk: the reference answer."""
+        same = [s for s, c in pairs if c.id == chunk.id]
+        same_sorted = sorted(same, key=lambda s: _clean_text(chunk.content).find(s))
+        i = same_sorted.index(sentence) if sentence in same_sorted else 0
+        return " ".join(same_sorted[max(0, i - 1): i + 2])
+
+    for sentence, chunk in pairs * 3:
+        if len(questions) >= needed:
+            break
+        sent_terms = [t for t in terms if re.search(rf"(?<!\w){re.escape(t)}(?!\w)", sentence)]
+        term = next((t for t in sent_terms if (sentence, t) not in used), None)
+        topic = _topic_for(chunk, request_topic)
+        n = len(questions)
+
+        # Every third question (and one handwritten if asked) asks for an explanation.
+        if term and (not hw_done or n % 3 == 2):
+            reference = passage_around(chunk, sentence)
+            if sections:
+                heading, reference, chunk = sections.pop(0)
+                term, topic = heading, (request_topic if request_topic and request_topic.strip().lower() not in ALL_TOPICS_LABELS else heading)
+            q_type = QuestionType.HANDWRITTEN_DERIVATION if not hw_done else QuestionType.SHORT_ANSWER
+            hw_done = True
+            q_text = (f"আপনার নোট অনুযায়ী \"{term}\" সম্পর্কে কী বলা হয়েছে? নিজের ভাষায় ব্যাখ্যা করুন।" if is_bangla else
+                      f"In your own words, explain what your notes say about \"{term}\"."
+                      + (" Write your answer step by step by hand." if q_type == QuestionType.HANDWRITTEN_DERIVATION else ""))
+            questions.append(QuizQuestion(
+                id=f"q_{uuid.uuid4().hex[:6]}", question_type=q_type, topic=topic, difficulty=request.difficulty,
+                question_text=q_text, expected_answer=reference,
+                explanation=f"From your notes: \"{reference[:300]}\"",
+                rubric=[RubricItem(criterion="Key ideas from the notes", points=0.6, description="Covers the main points of the passage"),
+                        RubricItem(criterion="Accuracy", points=0.4, description="Nothing contradicts the notes")],
+                source_chunks=[chunk.id],
+            ))
+            used.add((sentence, term))
+            continue
+
+        # Fill-in-the-blank MCQ: the blanked word plus three other terms from the same notes.
+        if term:
+            distractors = [t for t in terms if t.lower() != term.lower() and t not in sent_terms]
+            # Prefer distractors that look like the answer (similar length) so the right one does not stand out.
+            distractors.sort(key=lambda t: abs(len(t) - len(term)) + random.random() * 3)
+            if len(distractors) < 3:
+                continue
+            opts_text = [term] + distractors[:3]
+            random.shuffle(opts_text)
+            keys = ["A", "B", "C", "D"]
+            correct = keys[opts_text.index(term)]
+            blanked = re.sub(rf"(?<!\w){re.escape(term)}(?!\w)", "_____", sentence, count=1)
+            q_text = (f"আপনার নোট অনুযায়ী শূন্যস্থান পূরণ করুন:\n\n\"{blanked}\"" if is_bangla else
+                      f"According to your notes, which word completes this sentence?\n\n\"{blanked}\"")
+            questions.append(QuizQuestion(
+                id=f"q_{uuid.uuid4().hex[:6]}", question_type=QuestionType.MCQ, topic=topic,
+                difficulty=request.difficulty, question_text=q_text,
+                options=[QuestionOption(key=keys[i], text=opts_text[i]) for i in range(4)],
+                correct_option=correct, expected_answer=f"{correct}: {term}",
+                explanation=f"From your notes: \"{sentence}\"",
+                source_chunks=[chunk.id],
+            ))
+            used.add((sentence, term))
+
+    return questions[:needed]
 
 
 def _generate_from_context(context_text: str, request: QuizGenerationRequest) -> List[QuizQuestion]:
-    """Build quiz questions directly from the retrieved document text with dynamic sampling for any count."""
-    questions: List[QuizQuestion] = []
-    
-    paragraphs = [p.strip() for p in re.split(r'\n\s*\n|---\s*Page\s*\d+\s*---', context_text) if p.strip() and len(p.strip().split()) > 6]
-    if not paragraphs:
-        paragraphs = [context_text.strip()]
-        
-    sentences = _extract_sentences(context_text)
-    if not sentences:
-        sentences = [p[:120] for p in paragraphs if p]
-
-    is_bangla = any(ord(c) > 0x0980 and ord(c) < 0x09FF for c in context_text[:1000])
-    topic_label = _get_topic_from_chunk(paragraphs[0] if paragraphs else context_text)
-
-    def _make_mcq_options(correct_text: str, distractors: List[str]):
-        keys = ["A", "B", "C", "D"]
-        all_texts = [correct_text] + distractors[:3]
-        while len(all_texts) < 4:
-            all_texts.append("None of the above" if not is_bangla else "উপরের কোনোটিই নয়")
-        random.shuffle(all_texts)
-        correct_key = keys[all_texts.index(correct_text)]
-        options = [QuestionOption(key=keys[i], text=all_texts[i][:120]) for i in range(4)]
-        return options, correct_key
-
-    shuffled_sentences = list(sentences)
-    random.shuffle(shuffled_sentences)
-    shuffled_paragraphs = list(paragraphs)
-    random.shuffle(shuffled_paragraphs)
-
-    needed = max(1, request.num_questions)
-    idx = 0
-    
-    while len(questions) < needed:
-        q_num = len(questions) + 1
-        q_id = f"q_{uuid.uuid4().hex[:6]}"
-        pattern = q_num % 4
-        
-        if pattern == 1:
-            curr_para = shuffled_paragraphs[idx % len(shuffled_paragraphs)][:450]
-            curr_topic = _get_topic_from_chunk(curr_para, topic_label)
-            q_text = (
-                f"নিচের অংশটি মনোযোগ দিয়ে পড়ুন এবং এর মূল ধারণা ও প্রতিপাদ্য বিষয় সংক্ষেপে নিজের ভাষায় লিখুন:\n\n\"{curr_para[:260]}...\""
-                if is_bangla else
-                f"Carefully review this excerpt and synthesize its core technical insight in your own words:\n\n\"{curr_para[:260]}...\""
-            )
-            questions.append(QuizQuestion(
-                id=q_id,
-                question_type=QuestionType.SHORT_ANSWER,
-                topic=curr_topic,
-                difficulty=request.difficulty,
-                question_text=q_text,
-                expected_answer="Synthesize the primary thesis, key parameters, and practical takeaways from the provided text excerpt.",
-                explanation="Synthesizing main points tests comprehensive reading comprehension and analytical retention.",
-                rubric=[
-                    RubricItem(criterion="Core Idea Extraction", points=0.50, description="Correctly identifies the primary insight"),
-                    RubricItem(criterion="Analytical Clarity", points=0.30, description="Coherent and precise explanation"),
-                    RubricItem(criterion="Domain Accuracy", points=0.20, description="Faithful to the source document context")
-                ],
-                source_chunks=[]
-            ))
-            
-        elif pattern == 2:
-            curr_sent = shuffled_sentences[idx % len(shuffled_sentences)]
-            curr_topic = _get_topic_from_chunk(curr_sent, topic_label)
-            other_sents = [s for s in sentences if s != curr_sent]
-            if other_sents:
-                random.shuffle(other_sents)
-                distractors = [s[:90] for s in other_sents[:3]]
-            else:
-                distractors = [
-                    "This assertion is contradicted by foundational empirical results." if not is_bangla else "উক্ত বক্তব্যটি পরীক্ষিত সত্যের পরিপন্থী।",
-                    "Requires unbounded memory scaling under extreme throughput." if not is_bangla else "অতিরিক্ত চাপ থাকলে মেমোরি নিয়ন্ত্রণহীন হয়ে পড়ে।",
-                    "Only applicable in legacy single-threaded architectures." if not is_bangla else "শুধুমাত্র পূর্বতন একক-থ্রেডেড আর্কিটেকচারে প্রযোজ্য।"
-                ]
-            
-            opts, correct_k = _make_mcq_options(curr_sent[:110], distractors)
-            q_text = (
-                f"আপলোড করা ডকুমেন্টের তথ্যানুযায়ী, নিচের কোন উক্তিটি সরাসরি সঠিক ও প্রমাণিত?"
-                if is_bangla else
-                f"Based on the provided document content, which of the following statements is directly confirmed?"
-            )
-            questions.append(QuizQuestion(
-                id=q_id,
-                question_type=QuestionType.MCQ,
-                topic=curr_topic,
-                difficulty=request.difficulty,
-                question_text=q_text,
-                options=opts,
-                correct_option=correct_k,
-                expected_answer=f"{correct_k}: {curr_sent[:110]}",
-                explanation=f"Directly verified in document excerpt: '{curr_sent[:120]}'",
-                source_chunks=[]
-            ))
-            
-        elif pattern == 3 and request.include_handwritten:
-            curr_para = shuffled_paragraphs[(idx + 1) % len(shuffled_paragraphs)][:450]
-            curr_topic = _get_topic_from_chunk(curr_para, topic_label)
-            q_text = (
-                f"নিচের অনুচ্ছেদটির গাণিতিক যুক্তি বা ধারণাগত ভিত্তি বিশ্লেষণ করে আপনার সমাধানের প্রতিটি ধাপ পরিষ্কারভাবে হাতে লিখুন:\n\n\"{curr_para[:240]}...\""
-                if is_bangla else
-                f"Deconstruct the underlying logic, invariants, or mathematical formulation in this passage. Write your step-by-step derivation/analysis by hand:\n\n\"{curr_para[:240]}...\""
-            )
-            questions.append(QuizQuestion(
-                id=q_id,
-                question_type=QuestionType.HANDWRITTEN_DERIVATION,
-                topic=curr_topic,
-                difficulty=request.difficulty,
-                question_text=q_text,
-                expected_answer="Show detailed step-by-step mathematical derivation, intermediate relations, and structural reasoning.",
-                explanation="Handwritten step-by-step derivations verify deep procedural understanding and symbolic formulation.",
-                rubric=[
-                    RubricItem(criterion="Mathematical/Logical Premise", points=0.40, description="Correctly states initial conditions and formulas"),
-                    RubricItem(criterion="Step-by-Step Derivation", points=0.35, description="Clear, unbroken sequence of deductive transitions"),
-                    RubricItem(criterion="Final Synthesis & Legibility", points=0.25, description="Legible handwritten notation with correct concluding result")
-                ],
-                source_chunks=[]
-            ))
-            
-        else:
-            curr_sent = shuffled_sentences[(idx + 2) % len(shuffled_sentences)]
-            curr_topic = _get_topic_from_chunk(curr_sent, topic_label)
-            
-            if q_num % 2 == 0:
-                distractors = [
-                    "Decreases asymptotic runtime at the expense of exponential memory" if not is_bangla else "মেমোরি বাড়িয়ে দিয়ে রানটাইম কমায়",
-                    "Guarantees deterministic constant-time bounds across arbitrary data distributions" if not is_bangla else "সব ধরণের ডেটাতে ও(১) সময় নিশ্চিত করে",
-                    "Introduces recursive lock contention in asynchronous distributed environments" if not is_bangla else "ডিস্ট্রিবিউটেড সিস্টেমে লক সমস্যার সৃষ্টি করে"
-                ]
-                opts, correct_k = _make_mcq_options(curr_sent[:110], distractors)
-                q_text = (
-                    f"ডকুমেন্টের প্রেক্ষাপটে নিচের কোন পর্যবেক্ষণটি বিশেষভাবে তাৎপর্যপূর্ণ?"
-                    if is_bangla else
-                    f"In the context of the study material, which of the following evaluations holds true?"
-                )
-                questions.append(QuizQuestion(
-                    id=q_id,
-                    question_type=QuestionType.MCQ,
-                    topic=curr_topic,
-                    difficulty=request.difficulty,
-                    question_text=q_text,
-                    options=opts,
-                    correct_option=correct_k,
-                    expected_answer=f"{correct_k}: {curr_sent[:110]}",
-                    explanation=f"Established in the source material: '{curr_sent[:120]}'",
-                    source_chunks=[]
-                ))
-            else:
-                q_text = (
-                    f"ডকুমেন্টে আলোচিত \"{curr_sent[:90]}\" উক্তিটির মূল গুরুত্ব ও বাস্তব প্রয়োগ কী? সংক্ষেপে ব্যাখ্যা করুন।"
-                    if is_bangla else
-                    f"Explain the technical significance and practical implication of this statement from the material:\n\"{curr_sent[:120]}\""
-                )
-                questions.append(QuizQuestion(
-                    id=q_id,
-                    question_type=QuestionType.SHORT_ANSWER,
-                    topic=curr_topic,
-                    difficulty=request.difficulty,
-                    question_text=q_text,
-                    expected_answer="Explain the conceptual role, boundary conditions, and design trade-offs referenced in the statement.",
-                    explanation="Evaluates ability to contextualize granular statements within high-level system design.",
-                    rubric=[
-                        RubricItem(criterion="Context Understanding", points=0.50, description="Correctly places statement in context"),
-                        RubricItem(criterion="Significance & Trade-offs", points=0.50, description="Articulates practical implications clearly")
-                    ],
-                    source_chunks=[]
-                ))
-                
-        idx += 1
-        
-    return questions[:needed]
+    return generate_heuristic_quiz(context_text, request)
 
 
 def _generate_default_dl_quiz(request: QuizGenerationRequest) -> List[QuizQuestion]:
@@ -721,64 +712,54 @@ def _generate_default_dl_quiz(request: QuizGenerationRequest) -> List[QuizQuesti
 
     return result[:needed]
 
-def create_quiz(request: QuizGenerationRequest) -> Quiz:
-    # 1. Retrieve relevant chunks — prioritise the uploaded document's own chunks
-    chunks = []
-    if request.doc_ids:
-        # First: pull directly from the specific document(s) with a broad query
-        chunks = vector_store.query("main content topics overview", top_k=8, doc_ids=request.doc_ids)
-        if not chunks:
-            # Second attempt: hydrate vector store from persisted storage and retry
-            vector_store.hydrate_from_storage()
-            chunks = vector_store.query("main content topics overview", top_k=8, doc_ids=request.doc_ids)
-        if not chunks:
-            # Third: pull all chunks for that doc directly from storage
-            try:
-                from app.db.storage import storage as _storage
-                for doc_id in request.doc_ids:
-                    doc_chunks = _storage.get_document_chunks(doc_id)
-                    chunks.extend(doc_chunks)
-                    vector_store.add_chunks(doc_chunks)  # ensure indexed
-            except Exception as e:
-                print(f"[QuizAgent] Direct storage chunk fetch failed: {e}")
-    elif request.topics:
-        for topic in request.topics:
-            chunks.extend(vector_store.query(topic, top_k=2))
-    else:
-        chunks = vector_store.query("neural networks machine learning algorithms", top_k=6)
-        
-    context_text = "\n\n".join([c.content for c in chunks])
-    print(f"[QuizAgent] Retrieved {len(chunks)} chunks, context length={len(context_text)} chars, doc_ids={request.doc_ids}")
-    
-    # 2. Try LLM generation first, then fall back to content-aware heuristic generator
-    generated_questions = generate_quiz_with_llm(context_text, request)
-    if not generated_questions:
-        generated_questions = generate_heuristic_quiz(context_text, request)
-        
-    # Clean all topic labels
-    topics_list = list(set([_clean_text(q.topic) for q in generated_questions if q.topic]))
-    quiz_id = f"quiz_{uuid.uuid4().hex[:8]}"
-    
-    # Build a meaningful title from the document filename (preferred) or a topic label
-    if request.doc_ids and chunks:
-        raw_name = getattr(chunks[0], 'doc_name', None) or topics_list[0] if topics_list else "Study Session"
-        title_suffix = (raw_name
-                        .replace('.pdf', '')
-                        .replace('.md', '')
-                        .replace('_', ' ')
-                        .strip()
-                        .title())
-        # If the doc_name is empty/non-ASCII (e.g. Bengali), fall back to generic
-        if not title_suffix or not title_suffix.isprintable() or len(title_suffix) < 2:
-            title_suffix = "Uploaded Document"
-    else:
-        title_suffix = _clean_text(topics_list[0]) if topics_list else "Core Concepts"
+def _retrieve_chunks(request: QuizGenerationRequest) -> List[DocumentChunk]:
+    """Chunks from the selected document(s), ranked by the chosen topic when there is one."""
+    topic = (request.topics or [None])[0]
+    specific_topic = topic and topic.strip().lower() not in ALL_TOPICS_LABELS
 
-    # Final safety clean on title
+    if request.doc_ids:
+        from app.db.storage import storage as _storage
+        doc_chunks: List[DocumentChunk] = []
+        for doc_id in request.doc_ids:
+            doc_chunks.extend(_storage.get_document_chunks(doc_id))
+        if doc_chunks:
+            vector_store.add_chunks(doc_chunks)
+        if specific_topic:
+            ranked = vector_store.query(topic, top_k=6, doc_ids=request.doc_ids)
+            if ranked:
+                return ranked
+        if len(doc_chunks) <= 8:
+            return doc_chunks
+        step = len(doc_chunks) / 8.0          # spread across the whole document
+        return [doc_chunks[int(i * step)] for i in range(8)]
+
+    if specific_topic:
+        return vector_store.query(topic, top_k=6)
+    return []
+
+
+def create_quiz(request: QuizGenerationRequest) -> Quiz:
+    chunks = _retrieve_chunks(request)
+    print(f"[QuizAgent] Retrieved {len(chunks)} chunks for doc_ids={request.doc_ids}, topics={request.topics}, "
+          f"llm={'on' if llm_available() else 'off'}")
+
+    generated_questions = generate_quiz_with_llm(chunks, request)
+    if not generated_questions:
+        generated_questions = _generate_from_chunks(chunks, request)
+    if len(generated_questions) < request.num_questions:
+        # Not enough usable text in the notes: top up from the built-in pool rather than invent from junk.
+        generated_questions += _generate_default_dl_quiz(request)[: request.num_questions - len(generated_questions)]
+
+    topics_list = list(dict.fromkeys(_clean_text(q.topic) for q in generated_questions if q.topic))
+    if chunks and request.doc_ids:
+        raw_name = chunks[0].doc_name or "Uploaded Document"
+        title_suffix = re.sub(r"\.(pdf|md|txt|docx?)$", "", raw_name, flags=re.IGNORECASE).replace("_", " ").strip()
+    else:
+        title_suffix = topics_list[0] if topics_list else "Core Concepts"
     title_suffix = _clean_text(title_suffix)[:60] or "Study Session"
-    
+
     return Quiz(
-        id=quiz_id,
+        id=f"quiz_{uuid.uuid4().hex[:8]}",
         title=f"Quiz — {title_suffix}",
         created_at=datetime.now(timezone.utc),
         doc_ids=request.doc_ids or [],

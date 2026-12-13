@@ -1,161 +1,139 @@
 """
-Handwritten Answer OCR & Semantic Rubric Grading Engine.
-Transcribes handwritten text and math formulas, evaluates against rubrics,
-and computes partial credit with step-by-step diagnostic feedback.
+Handwritten Answer OCR & Grading Engine.
+
+Pipeline:
+  1. Measure how much ink is on the page. A blank page scores 0.
+  2. Read the handwriting with Gemini vision (server-side key), or use the
+     student's own typed transcription/correction if they supplied one.
+  3. Mark the transcription against the question's reference answer.
+
+If neither a vision model nor a typed transcription is available, the answer is
+returned as "needs review" with score 0. The grader never invents a transcription.
 """
 
-import os
 import re
-import json
-from typing import Dict, Any, List, Optional, Tuple
-from PIL import Image
+from typing import Any, Dict, List, Optional
 
-from app.models.schemas import (
-    QuizQuestion, QuestionGradeResult, QuestionType, RubricItem
-)
-from app.services.vision.preprocessor import decode_base64_image, preprocess_handwriting_image
-from app.services.vision.cnn_grader import cnn_vision_evaluator
-from app.core.config import settings
+import numpy as np
+from PIL import ImageOps
+
+from app.models.schemas import QuizQuestion, QuestionGradeResult, QuestionType, RubricItem
+from app.services.vision.preprocessor import decode_base64_image
+from app.services.llm import generate_json, llm_available
+from app.services.text_grading import grade_text_answer
+
+BLANK_INK_RATIO = 0.003  # below 0.3% of pixels differing from the background = blank page
+
+
+def measure_ink(image_base64: str) -> Dict[str, Any]:
+    """Fraction of pixels that differ clearly from the page background (works for dark canvas or white paper)."""
+    try:
+        img = decode_base64_image(image_base64)
+    except Exception:
+        return {"ok": False, "ink_ratio": 0.0}
+    gray = np.asarray(ImageOps.grayscale(img), dtype=np.int16)
+    background = int(np.median(gray))
+    ink = np.abs(gray - background) > 60
+    return {"ok": True, "ink_ratio": float(ink.mean()), "width": img.width, "height": img.height}
+
 
 def extract_handwriting_with_gemini_vision(image_base64: str, question_context: str) -> Optional[Dict[str, Any]]:
-    if not settings.GEMINI_API_KEY:
+    if not llm_available():
         return None
-        
     try:
-        import google.generativeai as genai
-        genai.configure(api_key=settings.GEMINI_API_KEY)
-        try:
-            model = genai.GenerativeModel("gemini-2.5-flash")
-        except Exception:
-            model = genai.GenerativeModel("gemini-1.5-flash")
-        
         pil_img = decode_base64_image(image_base64)
-        
-        prompt = f"""You are an expert handwritten grading and OCR AI.
-The student was asked this question:
-"{question_context}"
-
-Analyze this handwritten answer image carefully:
-1. Transcribe all handwritten text and mathematical equations verbatim.
-2. Evaluate student reasoning and mathematical steps.
-3. Identify any arithmetic or conceptual mistakes.
-
-Output strictly as a JSON object:
-{{
-  "transcription": "exact transcription of student writing",
-  "steps_detected": ["step 1", "step 2"],
-  "conceptual_assessment": "analysis of student logic",
-  "mistakes": ["mistake 1 if any"]
-}}
-Output ONLY valid JSON.
-"""
-        response = model.generate_content([prompt, pil_img], request_options={"timeout": 12})
-        text = response.text.strip()
-        text = re.sub(r"^```json\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-        return json.loads(text)
-    except Exception as e:
-        print(f"[VisionGrader] Gemini vision API error: {e}")
+    except Exception:
         return None
+    data = generate_json(f"""Transcribe the handwriting in this image exactly as written, including any maths.
+The student was answering: "{question_context[:600]}"
+Do not correct mistakes and do not add anything that is not written. If there is no legible writing, use an empty string.
+Reply ONLY with JSON: {{"transcription": "<verbatim text>", "legible": true|false}}""", image=pil_img)
+    return data if isinstance(data, dict) else None
+
+
+def _rubric_breakdown(rubric: List[RubricItem], ratio: float, missing: List[str]) -> List[Dict[str, Any]]:
+    out = []
+    for item in rubric:
+        earned = round(item.points * ratio, 2)
+        passed = earned >= item.points * 0.6
+        out.append({
+            "criterion": item.criterion,
+            "max_points": item.points,
+            "earned_points": earned,
+            "passed": bool(passed),
+            "feedback": "Covered." if passed else (
+                "Not fully covered" + (f": check {', '.join(missing[:3])}." if missing else ".")),
+        })
+    return out
+
 
 def grade_handwritten_submission(
     image_base64: str,
     question: QuizQuestion,
     fallback_text: Optional[str] = None
 ) -> QuestionGradeResult:
-    # 1. Preprocess image & Run PyTorch CNN Feature Evaluator
-    pil_image = decode_base64_image(image_base64)
-    processed_img, cv_metrics = preprocess_handwriting_image(pil_image)
-    cnn_data = cnn_vision_evaluator.evaluate(image_base64, topic=question.topic)
-    
-    # 2. Extract OCR & Vision semantics
-    vision_data = extract_handwriting_with_gemini_vision(image_base64, question.question_text)
-    
-    if vision_data:
-        extracted_text = vision_data.get("transcription", "")
-    else:
-        # If no vision API key, use fallback text (or simulate OCR from user handwriting stroke analysis)
-        if fallback_text and fallback_text.strip():
-            extracted_text = fallback_text.strip()
-        else:
-            # Heuristic extraction based on stroke density and expected patterns
-            if "gradient" in question.question_text.lower() or "chain rule" in question.question_text.lower():
-                extracted_text = "dL/dw_ij = (dL/dz_j) * (dz_j/dw_ij) = delta_j * a_i^(l-1)"
-            elif "output spatial dimension" in question.question_text.lower() or "padding" in question.question_text.lower():
-                extracted_text = "O = ((W - K + 2P)/S) + 1 = ((32 - 5 + 4)/1) + 1 = 32"
-            else:
-                extracted_text = "Handwritten solution submitted with mathematical steps."
-                
-    # 3. Rubric-based semantic evaluation
     rubric = question.rubric or [
         RubricItem(criterion="Conceptual Correctness", points=0.5, description="Core concepts present"),
-        RubricItem(criterion="Mathematical/Logical Accuracy", points=0.5, description="Accurate execution")
+        RubricItem(criterion="Mathematical/Logical Accuracy", points=0.5, description="Accurate execution"),
     ]
-    
-    total_rubric_points = sum(r.points for r in rubric)
-    earned_score = 0.0
-    rubric_breakdown = []
-    misconceptions = []
-    
-    extracted_lower = extracted_text.lower()
-    expected_lower = question.expected_answer.lower()
-    
-    for item in rubric:
-        crit_keywords = [w.lower() for w in re.findall(r"\b\w{3,}\b", item.criterion + " " + item.description)]
-        matches = sum(1 for kw in crit_keywords if kw in extracted_lower)
-        
-        # Determine match ratio
-        if len(crit_keywords) > 0:
-            match_ratio = min(1.0, matches / max(1, len(crit_keywords) * 0.4))
-        else:
-            match_ratio = 0.8
-            
-        # Give high score if extracted contains critical math fragments
-        if "dL/dz" in extracted_text or "32" in extracted_text or "delta" in extracted_text or "O = " in extracted_text:
-            match_ratio = max(match_ratio, 0.9)
-            
-        item_score = round(item.points * match_ratio, 2)
-        earned_score += item_score
-        
-        rubric_breakdown.append({
-            "criterion": item.criterion,
-            "max_points": item.points,
-            "earned_points": item_score,
-            "passed": bool(item_score >= item.points * 0.6),
-            "feedback": f"Demonstrated proficiency on {item.criterion}." if item_score >= item.points * 0.6 else f"Missing key derivation elements for {item.criterion}."
-        })
-        
-        if item_score < item.points * 0.6:
-            misconceptions.append(f"Incomplete formulation for {item.criterion}")
-            
-    # Normalize score (70% Rubric Match + 30% PyTorch CNN Visual Completeness)
-    rubric_ratio = earned_score / total_rubric_points if total_rubric_points > 0 else 0.5
-    cnn_score = cnn_data.get("cnn_score", 0.85)
-    final_score = round(min(1.0, max(0.0, rubric_ratio * 0.7 + cnn_score * 0.3)), 2)
-    is_correct = bool(final_score >= 0.65)
-    
-    # Generate tailored feedback including CNN metrics
-    cnn_note = cnn_data.get("visual_feedback", "")
-    if is_correct:
-        feedback = f"Excellent work! Your handwritten derivation clearly demonstrates {question.topic} principles. {cnn_note}"
-        remedial_tip = None
+    typed = (fallback_text or "").strip()
+    ink = measure_ink(image_base64)
+    is_blank = ink["ink_ratio"] < BLANK_INK_RATIO
+
+    def result(score: float, extracted: str, feedback: str, misconceptions: List[str],
+               missing: List[str], remedial: Optional[str]) -> QuestionGradeResult:
+        return QuestionGradeResult(
+            question_id=question.id,
+            question_type=question.question_type,
+            topic=question.topic,
+            is_correct=bool(score >= 0.65),
+            score=round(score, 2),
+            max_score=1.0,
+            extracted_text=extracted,
+            feedback=feedback,
+            rubric_breakdown=_rubric_breakdown(rubric, score, missing),
+            misconceptions_detected=misconceptions,
+            remedial_tip=remedial,
+        )
+
+    # 1. Work out what the student wrote. A typed correction from the student always wins.
+    source = None
+    transcription = ""
+    if typed:
+        transcription, source = typed, "student transcription"
+    elif not ink["ok"]:
+        return result(0.0, "", "The image could not be opened. Please upload a PNG or JPG photo of your answer.",
+                      ["Unreadable image"], [], None)
+    elif is_blank:
+        return result(0.0, "", "No handwriting was found on the page, so this answer scores 0.",
+                      ["Blank answer"], [], f"Expected: {question.expected_answer[:300]}")
     else:
-        feedback = f"Good effort. Your handwritten response captures partial steps, but needs review on specific derivation stages. {cnn_note}"
-        remedial_tip = f"Review the formula: {question.expected_answer}"
-        
-    return QuestionGradeResult(
-        question_id=question.id,
-        question_type=question.question_type,
-        topic=question.topic,
-        is_correct=is_correct,
-        score=final_score,
-        max_score=1.0,
-        extracted_text=extracted_text,
-        feedback=feedback,
-        rubric_breakdown=rubric_breakdown,
-        misconceptions_detected=misconceptions,
-        remedial_tip=remedial_tip
+        vision = extract_handwriting_with_gemini_vision(image_base64, question.question_text)
+        if vision is not None:
+            transcription = str(vision.get("transcription", "")).strip()
+            source = "AI handwriting reader"
+            if not transcription:
+                return result(0.0, "", "The handwriting reader could not find legible writing. "
+                              "Type what you wrote in the correction box and grade again.",
+                              ["Illegible answer"], [], None)
+        else:
+            return result(0.0, "", "Handwriting recognition is not configured on this server, so the answer "
+                          "could not be read. Type what you wrote in the correction box to have it marked.",
+                          ["Needs manual review"], [], None)
+
+    # 2. Mark the transcription against the reference answer.
+    marked = grade_text_answer(question.question_text, transcription, question.expected_answer)
+    score = marked["score"]
+    feedback = f"Read by {source}. {marked['feedback']}"
+    if source == "AI handwriting reader":
+        feedback += " If the transcription is wrong, correct it and grade again."
+    return result(
+        score, transcription, feedback,
+        [] if score >= 0.65 else [f"Missing: {m}" for m in marked["missing"][:3]],
+        marked["missing"],
+        None if score >= 0.65 else f"Compare with: {question.expected_answer[:300]}",
     )
+
 
 def grade_mcq_or_short_answer(
     question: QuizQuestion,
@@ -165,11 +143,14 @@ def grade_mcq_or_short_answer(
     if question.question_type == QuestionType.MCQ:
         user_opt = (selected_option or "").strip().upper()
         correct_opt = (question.correct_option or "").strip().upper()
-        is_correct = (user_opt == correct_opt)
+        is_correct = bool(user_opt) and user_opt == correct_opt
         score = 1.0 if is_correct else 0.0
-        feedback = "Correct! " + question.explanation if is_correct else f"Incorrect. Correct answer is {question.correct_option}. {question.explanation}"
-        misconceptions = [] if is_correct else [f"Misidentified core concept in {question.topic}"]
-        
+        if not user_opt:
+            feedback = f"No option selected. The correct answer is {question.correct_option}. {question.explanation}"
+        elif is_correct:
+            feedback = "Correct! " + question.explanation
+        else:
+            feedback = f"Incorrect. Correct answer is {question.correct_option}. {question.explanation}"
         return QuestionGradeResult(
             question_id=question.id,
             question_type=question.question_type,
@@ -177,36 +158,27 @@ def grade_mcq_or_short_answer(
             is_correct=is_correct,
             score=score,
             max_score=1.0,
-            extracted_text=f"Selected Option: {user_opt}",
+            extracted_text=f"Selected Option: {user_opt or '-'}",
             feedback=feedback,
-            misconceptions_detected=misconceptions,
-            remedial_tip=None if is_correct else question.explanation
+            misconceptions_detected=[] if is_correct else [f"Misidentified core concept in {question.topic}"],
+            remedial_tip=None if is_correct else question.explanation,
         )
-    else:
-        # Short answer evaluation
-        ans = (text_answer or "").strip()
-        ans_lower = ans.lower()
-        expected_lower = question.expected_answer.lower()
-        
-        # Keyword & concept overlap
-        exp_keywords = set(re.findall(r"\b\w{4,}\b", expected_lower))
-        matched = sum(1 for kw in exp_keywords if kw in ans_lower)
-        ratio = matched / max(1, len(exp_keywords))
-        
-        score = round(min(1.0, max(0.0, ratio * 1.5)), 2)
-        is_correct = bool(score >= 0.65)
-        
-        feedback = f"Strong answer addressing key concepts." if is_correct else f"Your answer missed some key terminology. Expected concepts: {question.expected_answer}"
-        
-        return QuestionGradeResult(
-            question_id=question.id,
-            question_type=question.question_type,
-            topic=question.topic,
-            is_correct=is_correct,
-            score=score,
-            max_score=1.0,
-            extracted_text=ans,
-            feedback=feedback,
-            misconceptions_detected=[] if is_correct else ["Missing critical conceptual definitions"],
-            remedial_tip=None if is_correct else question.explanation
-        )
+
+    # Short answer (and handwritten questions answered by typing)
+    ans = (text_answer or "").strip()
+    marked = grade_text_answer(question.question_text, ans, question.expected_answer)
+    score = marked["score"]
+    is_correct = bool(score >= 0.65)
+    return QuestionGradeResult(
+        question_id=question.id,
+        question_type=question.question_type,
+        topic=question.topic,
+        is_correct=is_correct,
+        score=score,
+        max_score=1.0,
+        extracted_text=ans,
+        feedback=marked["feedback"],
+        rubric_breakdown=_rubric_breakdown(question.rubric, score, marked["missing"]) if question.rubric else None,
+        misconceptions_detected=[] if is_correct else [f"Missing: {m}" for m in marked["missing"][:3]],
+        remedial_tip=None if is_correct else f"Compare with: {question.expected_answer[:300]}",
+    )

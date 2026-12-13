@@ -4,11 +4,20 @@ Integrates ChromaDB for dense vector embeddings and provides fallback TF-IDF/Den
 """
 
 import os
+import re
 import math
+import zlib
 import numpy as np
 from typing import List, Dict, Any, Optional
 from app.models.schemas import DocumentChunk
 from app.core.config import settings
+
+_TOKEN_RE = re.compile(r"[A-Za-z0-9\u0980-\u09FF]+")
+_STOP = set("the and for with that this from are was were have has had into onto over under than then also its their they them what when where which who how why does did can could will would should about".split())
+
+def tokenize(text: str) -> List[str]:
+    """Lower-cased word tokens (Latin + Bengali), punctuation stripped, stopwords removed."""
+    return [w for w in _TOKEN_RE.findall((text or "").lower()) if len(w) > 2 and w not in _STOP]
 
 class FastLocalEmbeddingFunction:
     """Fast, local TF-IDF / Hashed dense embedding function for ChromaDB without external network downloads."""
@@ -29,9 +38,10 @@ class FastLocalEmbeddingFunction:
             
         for text in items:
             vec = np.zeros(dim, dtype=np.float32)
-            words = text.lower().split()
-            for w in words:
-                idx = hash(w) % dim
+            for w in tokenize(text):
+                # zlib.crc32 is stable across processes; Python's hash() is salted per run,
+                # which made stored vectors and query vectors disagree after every restart.
+                idx = zlib.crc32(w.encode("utf-8")) % dim
                 vec[idx] += 1.0
             norm = np.linalg.norm(vec)
             if norm > 0:
@@ -67,7 +77,7 @@ class VectorStore:
             persist_dir = str(settings.CHROMA_DIR)
             self.chroma_client = chromadb.PersistentClient(path=persist_dir)
             self.collection = self.chroma_client.get_or_create_collection(
-                name="study_vault_v2",
+                name="study_vault_v3",  # v3: stable crc32 hashing (v2 vectors were unusable)
                 embedding_function=self.embedding_fn,
                 metadata={"hnsw:space": "cosine"}
             )
@@ -135,6 +145,8 @@ class VectorStore:
                 where_clause = None
                 if doc_ids and len(doc_ids) == 1:
                     where_clause = {"doc_id": doc_ids[0]}
+                elif doc_ids:
+                    where_clause = {"doc_id": {"$in": list(doc_ids)}}
                     
                 query_vec = self.embedding_fn([query_text])
                 results = self.collection.query(
@@ -145,9 +157,14 @@ class VectorStore:
                 
                 matched_chunks = []
                 if results and results.get("ids") and results["ids"][0]:
-                    for chunk_id in results["ids"][0]:
-                        if chunk_id in self.in_memory_chunks:
-                            matched_chunks.append(self.in_memory_chunks[chunk_id])
+                    distances = (results.get("distances") or [[None] * len(results["ids"][0])])[0]
+                    for chunk_id, dist in zip(results["ids"][0], distances):
+                        # cosine distance ~1.0 means no shared terms at all: not a real match
+                        if dist is not None and dist > 0.97:
+                            continue
+                        c = self.in_memory_chunks.get(chunk_id)
+                        if c and (not doc_ids or c.doc_id in doc_ids):
+                            matched_chunks.append(c)
                 if matched_chunks:
                     return matched_chunks
             except Exception as e:
@@ -157,7 +174,7 @@ class VectorStore:
         return self._keyword_search(query_text, top_k=top_k, doc_ids=doc_ids)
 
     def _keyword_search(self, query: str, top_k: int = 4, doc_ids: Optional[List[str]] = None) -> List[DocumentChunk]:
-        query_terms = [t.lower() for t in query.split() if len(t) > 2]
+        query_terms = tokenize(query)
         
         # Get candidate pool: filter by doc_ids if specified
         candidate_chunks = [
@@ -184,9 +201,7 @@ class VectorStore:
                 scored_chunks.append((score, c))
                 
         scored_chunks.sort(key=lambda x: x[0], reverse=True)
-        if scored_chunks:
-            return [c for _, c in scored_chunks[:top_k]]
-        # Return all doc-filtered chunks if no keyword matched (non-Latin / Bengali text case)
-        return candidate_chunks[:top_k]
+        # No match means nothing relevant: return nothing rather than unrelated passages.
+        return [c for _, c in scored_chunks[:top_k]]
 
 vector_store = VectorStore()

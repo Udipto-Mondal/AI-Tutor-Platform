@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     # LLM & AI Keys (Optional: fallbacks provided)
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     OPENAI_API_KEY: str = os.getenv("OPENAI_API_KEY", "")
+    GEMINI_MODEL: str = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
     
     # Server settings
     HOST: str = "0.0.0.0"

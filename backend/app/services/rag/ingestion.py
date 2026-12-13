@@ -95,6 +95,14 @@ def extract_topics_from_text(text: str) -> List[str]:
         
     return cleaned_topics[:8]
 
+CHUNKER_VERSION = 2
+PARA_MARK = "\u2063"  # invisible separator, turned into a newline when the chunk is joined
+
+def _join_words(words: List[str]) -> str:
+    text = " ".join(words)
+    text = text.replace(" " + PARA_MARK, "\n").replace(PARA_MARK, "")
+    return text.strip()
+
 def chunk_text(text: str, doc_id: str, doc_name: str, chunk_size: int = 450, chunk_overlap: int = 60) -> List[DocumentChunk]:
     # Split on double newlines / markdown sections first
     raw_paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
@@ -108,10 +116,12 @@ def chunk_text(text: str, doc_id: str, doc_name: str, chunk_size: int = 450, chu
         words = para.split()
         if not words:
             continue
+        # Mark paragraph starts so headings and page markers stay on their own line in the chunk
+        words[0] = PARA_MARK + words[0]
             
         if current_len + len(words) > chunk_size and current_chunk_words:
             # Emit current chunk
-            chunk_content = " ".join(current_chunk_words)
+            chunk_content = _join_words(current_chunk_words)
             chunk_id = f"{doc_id}_chunk_{chunk_idx:03d}"
             chunks.append(DocumentChunk(
                 id=chunk_id,
@@ -123,7 +133,8 @@ def chunk_text(text: str, doc_id: str, doc_name: str, chunk_size: int = 450, chu
                     "doc_id": doc_id,
                     "doc_name": doc_name,
                     "chunk_index": chunk_idx,
-                    "word_count": len(current_chunk_words)
+                    "word_count": len(current_chunk_words),
+                    "chunker_version": CHUNKER_VERSION
                 }
             ))
             chunk_idx += 1
@@ -136,7 +147,7 @@ def chunk_text(text: str, doc_id: str, doc_name: str, chunk_size: int = 450, chu
             current_len += len(words)
             
     if current_chunk_words:
-        chunk_content = " ".join(current_chunk_words)
+        chunk_content = _join_words(current_chunk_words)
         chunk_id = f"{doc_id}_chunk_{chunk_idx:03d}"
         chunks.append(DocumentChunk(
             id=chunk_id,
@@ -148,15 +159,16 @@ def chunk_text(text: str, doc_id: str, doc_name: str, chunk_size: int = 450, chu
                 "doc_id": doc_id,
                 "doc_name": doc_name,
                 "chunk_index": chunk_idx,
-                "word_count": len(current_chunk_words)
+                "word_count": len(current_chunk_words),
+                "chunker_version": CHUNKER_VERSION
             }
         ))
         
     return chunks
 
-def ingest_document(filepath: Path, filename: Optional[str] = None) -> Tuple[DocumentInfo, List[DocumentChunk]]:
+def ingest_document(filepath: Path, filename: Optional[str] = None, doc_id: Optional[str] = None) -> Tuple[DocumentInfo, List[DocumentChunk]]:
     fname = filename or filepath.name
-    doc_id = f"doc_{uuid.uuid4().hex[:8]}"
+    doc_id = doc_id or f"doc_{uuid.uuid4().hex[:8]}"
     text = extract_text_from_file(filepath)
     topics = extract_topics_from_text(text)
     chunks = chunk_text(text, doc_id=doc_id, doc_name=fname)
@@ -166,7 +178,7 @@ def ingest_document(filepath: Path, filename: Optional[str] = None) -> Tuple[Doc
     doc_info = DocumentInfo(
         id=doc_id,
         filename=fname,
-        filepath=str(filepath),
+        filepath=f"{filepath.parent.name}/{filepath.name}",  # no absolute server path in API responses
         file_type=filepath.suffix.lstrip(".").lower() or "txt",
         size_bytes=file_size,
         uploaded_at=datetime.now(timezone.utc),

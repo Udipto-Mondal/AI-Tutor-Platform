@@ -9,58 +9,64 @@ from typing import List, Optional
 from app.models.schemas import SocraticTutorRequest, SocraticTutorResponse
 from app.services.rag.vector_store import vector_store
 from app.core.config import settings
+from app.services.llm import generate_json, llm_available
+
+def _resolve_doc_ids(request: SocraticTutorRequest) -> Optional[List[str]]:
+    """Use the doc ids the UI sent; otherwise match the topic against document filenames."""
+    from app.db.storage import storage
+    if request.doc_ids:
+        known = [d for d in request.doc_ids if storage.get_document(d)]
+        if known:
+            return known
+    topic = (request.current_topic or "").strip().lower()
+    if topic:
+        for d in storage.get_all_documents():
+            stem = re.sub(r"\.(pdf|md|txt|docx?)$", "", d.filename, flags=re.IGNORECASE).replace("_", " ").lower()
+            if stem and (stem in topic or topic in stem):
+                return [d.id]
+    return None
+
 
 def run_socratic_tutor(request: SocraticTutorRequest) -> SocraticTutorResponse:
-    # 1. Retrieve RAG context chunks
-    query_text = request.message
-    if request.current_topic:
-        query_text = f"{request.current_topic}: {request.message}"
-        
-    retrieved_chunks = vector_store.query(query_text, top_k=3)
-    context_text = "\n\n".join([f"[{c.doc_name}]: {c.content}" for c in retrieved_chunks])
+    # 1. Retrieve passages from the student's selected document only
+    doc_ids = _resolve_doc_ids(request)
+    retrieved_chunks = vector_store.query(request.message, top_k=3, doc_ids=doc_ids)
+    context_text = "\n\n".join([f"[{c.doc_name}, passage {c.chunk_index}]: {c.content}" for c in retrieved_chunks])
     citations = [f"{c.doc_name} (Chunk #{c.chunk_index})" for c in retrieved_chunks]
-    
-    # 2. Try LLM Socratic prompt if Gemini API key exists
-    if settings.GEMINI_API_KEY:
-        try:
-            import google.generativeai as genai
-            genai.configure(api_key=settings.GEMINI_API_KEY)
-            try:
-                model = genai.GenerativeModel("gemini-2.5-flash")
-            except Exception:
-                model = genai.GenerativeModel("gemini-1.5-flash")
-            
-            history_text = "\n".join([f"{m.role}: {m.content}" for m in request.chat_history[-4:]])
-            
-            prompt = f"""You are 'Leo', an encouraging, expert Socratic AI Tutor.
-Your goal is to guide the student to understand concepts on their own through inquiry, analogies, and step-by-step hints.
-DO NOT just give away full final answers immediately unless the student has tried multiple times.
 
-Grounding Knowledge from Student Notes:
-{context_text}
+    # 2. Gemini (server-side key) answers from those passages
+    if llm_available():
+        history_text = "\n".join([f"{m.role}: {m.content}" for m in request.chat_history[-4:]])
+        prompt = f"""You are 'Leo', an encouraging Socratic tutor.
+Answer ONLY from the student's notes below. If the notes do not cover the question, say so plainly.
+Guide the student with a short explanation, one hint, and one follow-up question. Reply in the student's language.
 
-Recent Conversation History:
+Notes:
+{context_text or "(no matching passage was found in the selected notes)"}
+
+Recent conversation:
 {history_text}
 
-Student's Latest Message:
-"{request.message}"
+Student: "{request.message}"
 
-Respond with:
-1. An encouraging, conversational Socratic guidance.
-2. A progressive hint to nudge them forward.
-3. A reflective follow-up question.
-"""
-            response = model.generate_content(prompt, request_options={"timeout": 12})
-            reply = response.text.strip()
-            
+Reply ONLY with JSON: {{"reply": "...", "hint": "...", "follow_up_question": "..."}}"""
+        data = generate_json(prompt)
+        if isinstance(data, dict) and data.get("reply"):
             return SocraticTutorResponse(
-                reply=reply,
-                hints_provided=["Think about which mathematical operator links the outer and inner functions.", "Remember the chain rule: d(f(g(x)))/dx = f'(g(x)) * g'(x)"],
+                reply=str(data["reply"]),
+                hints_provided=[str(data["hint"])] if data.get("hint") else [],
                 citations=citations,
-                follow_up_question="Can you try applying this step to the first derivative?"
+                follow_up_question=data.get("follow_up_question"),
             )
-        except Exception as e:
-            print(f"[SocraticTutor] Gemini call failed: {e}")
+
+    if not retrieved_chunks and not re.match(r"^\W*(?:hi|hello|hey|হাই|হ্যালো)\b", request.message.lower()):
+        is_bangla = bool(re.search(r"[\u0980-\u09FF]", request.message))
+        return SocraticTutorResponse(
+            reply=("আপনার নির্বাচিত নোটে এই প্রশ্নের সাথে মেলে এমন কোনো অংশ পাইনি। প্রশ্নটি নোটের শব্দ ব্যবহার করে আবার লিখে দেখুন।"
+                   if is_bangla else
+                   "I couldn't find anything about that in your selected notes. Try rephrasing with words from the notes, or pick a different document."),
+            hints_provided=[], citations=[], follow_up_question=None,
+        )
 
     # Heuristic Socratic responses based on intent detection
     msg_lower = request.message.lower().strip()

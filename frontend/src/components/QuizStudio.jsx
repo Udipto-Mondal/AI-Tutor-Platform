@@ -62,7 +62,8 @@ export default function QuizStudio({
   const [parsingFile, setParsingFile] = useState(false);
 
   // Pre-configured Gemini API Key from environment
-  const GEMINI_CONFIGURED_KEY = import.meta.env?.VITE_GEMINI_API_KEY || '';
+  // Quiz generation uses the backend's server-side Gemini key; no key in the browser bundle.
+  const GEMINI_CONFIGURED_KEY = '';
 
   // Selected topic inside active document - strictly document-specific
   const computeTopics = (doc, textRec) => {
