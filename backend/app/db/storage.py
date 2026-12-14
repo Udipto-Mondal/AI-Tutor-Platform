@@ -251,6 +251,27 @@ class DataStorage:
         self._persist_chunks()
         return True
 
+    def delete_document_by_id(self, doc_id: str) -> bool:
+        """Remove exactly one document and its chunks (other users' files with the same name stay)."""
+        if doc_id not in self.documents:
+            return False
+        del self.documents[doc_id]
+        for cid in [cid for cid, c in self.chunks.items() if c.doc_id == doc_id]:
+            del self.chunks[cid]
+        self._persist_documents()
+        self._persist_chunks()
+        return True
+
+    def replace_chunks(self, doc_id: str, chunks: List[DocumentChunk]):
+        for cid in [cid for cid, c in self.chunks.items() if c.doc_id == doc_id]:
+            del self.chunks[cid]
+        for c in chunks:
+            self.chunks[c.id] = c
+        if doc_id in self.documents:
+            self.documents[doc_id].num_chunks = len(chunks)
+        self._persist_documents()
+        self._persist_chunks()
+
     def save_quiz(self, quiz: Quiz):
         self.quizzes[quiz.id] = quiz
         data = {k: v.model_dump(mode="json") for k, v in self.quizzes.items()}
@@ -266,8 +287,8 @@ class DataStorage:
         with open(self.submissions_file, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
             
-        # Update student topic mastery stats
-        self._update_mastery_from_submission(report)
+        # Topic mastery is updated once, by the knowledge-tracing service in the grading route
+        # (updating it here as well counted every answer twice).
 
     def _update_mastery_from_submission(self, report: QuizGradeReport):
         student_id = report.student_id
@@ -323,26 +344,9 @@ class DataStorage:
     def get_student_mastery(self, student_id: str = "default_student") -> StudentMasteryReport:
         records = list(self.student_mastery.get(student_id, {}).values())
         
-        # If student has no attempts yet, generate default baselines from loaded topics
-        if not records:
-            default_topics = [
-                "Neural Network Architecture", "Backpropagation & Gradients",
-                "Activation Functions", "Loss Functions & Optimization",
-                "Convolutional Neural Networks", "Regularization & Dropout"
-            ]
-            for t in default_topics:
-                records.append(TopicMasteryRecord(
-                    topic=t,
-                    mastery_score=0.65,
-                    attempts_count=3,
-                    correct_count=2,
-                    predicted_weak_risk=0.35,
-                    status="In Progress",
-                    last_reviewed=datetime.now(timezone.utc)
-                ))
-                
-        avg_score = sum(r.mastery_score for r in records) / len(records) if records else 0.5
-        weak_topics = [r.topic for r in records if r.status == "Needs Remediation" or r.mastery_score < 0.6]
+        # A new student has no history: show none (never invented baseline numbers).
+        avg_score = sum(r.mastery_score for r in records) / len(records) if records else 0.0
+        weak_topics = [r.topic for r in records if r.status == "Needs Remediation"]
         
         return StudentMasteryReport(
             student_id=student_id,

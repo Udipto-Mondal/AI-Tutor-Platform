@@ -170,7 +170,7 @@ export default function GradingReportModal({ report, onClose, onNavigateToStudyP
               {q.extracted_text && (
                 <div className="p-2.5 rounded-lg bg-[#060d1d] border border-blue-500/25 text-xs font-mono text-blue-300">
                   <span className="text-[10px] text-slate-400 block mb-0.5 font-semibold">Transcribed Solution / Submission:</span>
-                  {q.extracted_text}
+                  <MathText text={q.extracted_text} />
                 </div>
               )}
 
@@ -190,13 +190,13 @@ export default function GradingReportModal({ report, onClose, onNavigateToStudyP
 
               {/* AI Feedback */}
               <p className="text-xs text-slate-200 bg-blue-950/40 p-2.5 rounded-lg border border-blue-900/50 leading-relaxed">
-                 {q.feedback}
+                 <MathText text={q.feedback} />
               </p>
 
               {/* Remedial tip */}
               {q.remedial_tip && (
                 <p className="text-[11px] text-amber-300 font-medium">
-                   Study Tip: {q.remedial_tip}
+                   Study Tip: <MathText text={q.remedial_tip} />
                 </p>
               )}
             </div>

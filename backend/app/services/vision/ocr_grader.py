@@ -122,7 +122,7 @@ def grade_handwritten_submission(
                           ["Needs manual review"], [], None)
 
     # 2. Mark the transcription against the reference answer.
-    marked = grade_text_answer(question.question_text, transcription, question.expected_answer)
+    marked = grade_text_answer(question.question_text, transcription, question.expected_answer, question.source_text)
     score = marked["score"]
     feedback = f"Read by {source}. {marked['feedback']}"
     if source == "AI handwriting reader":
@@ -166,7 +166,7 @@ def grade_mcq_or_short_answer(
 
     # Short answer (and handwritten questions answered by typing)
     ans = (text_answer or "").strip()
-    marked = grade_text_answer(question.question_text, ans, question.expected_answer)
+    marked = grade_text_answer(question.question_text, ans, question.expected_answer, question.source_text)
     score = marked["score"]
     is_correct = bool(score >= 0.65)
     return QuestionGradeResult(

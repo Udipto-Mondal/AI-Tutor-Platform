@@ -6,7 +6,8 @@ import uuid
 from typing import List, Dict, Any, Optional
 from datetime import datetime, timezone
 from pydantic import BaseModel, Field
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
+from app.core.user import current_user, DEFAULT_USER
 
 from app.models.schemas import (
     QuizSubmissionRequest, QuizGradeReport, QuestionGradeResult, QuestionType, UserQuestionAnswer
@@ -27,7 +28,10 @@ class DirectHandwrittenGradeRequest(BaseModel):
     fallback_text: Optional[str] = Field(default=None, max_length=4000)
 
 @router.post("/submit", response_model=QuizGradeReport)
-def submit_and_grade_quiz(submission: QuizSubmissionRequest):
+def submit_and_grade_quiz(submission: QuizSubmissionRequest, request: Request):
+    user = current_user(request)
+    if user != DEFAULT_USER:
+        submission.student_id = user          # each browser has its own Mastery history
     quiz = storage.get_quiz(submission.quiz_id)
     if not quiz:
         storage._seed_default_quiz_if_needed()

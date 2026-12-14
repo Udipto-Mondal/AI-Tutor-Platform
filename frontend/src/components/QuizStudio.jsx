@@ -22,6 +22,7 @@ import {
 import HandwritingCanvas from './HandwritingCanvas';
 import GradingReportModal from './GradingReportModal';
 import MathText from './MathText';
+import { loadMastery } from '../utils/masteryCopy';
 import { getStoredDocuments, saveStoredDocuments, extractTopicsFromFilename } from '../utils/documentStorage';
 import { generateAdaptiveQuiz, CS_TOPIC_BANKS, getStandardQuizMinutes } from '../utils/quizGenerator';
 import { getDocumentText, saveDocumentText } from '../utils/textStore';
@@ -90,13 +91,14 @@ export default function QuizStudio({
     // Older uploads saved junk "chapters" such as "0.964 0" (a table row); skip those.
     const goodChapters = (textRec?.chapters || []).filter(c => isStudyTopic(c.title));
     const goodTopics = (doc?.topics_covered || []).filter(t => isStudyTopic(t));
+    const allLabel = (textRec?.isBangla || doc?.is_bangla)
+      ? 'সকল অধ্যায় ও সামগ্রিক বিষয়বস্তু'
+      : 'All Chapters & Topics';
     if (goodChapters.length > 0) {
-      const allLabel = textRec.isBangla 
-        ? 'সকল অধ্যায় ও সামগ্রিক বিষয়বস্তু' 
-        : 'All Chapters & Topics';
       rawTopics = [allLabel, ...goodChapters.map(c => cleanTopicString(c.title))];
     } else if (goodTopics.length > 0) {
-      rawTopics = goodTopics.map(t => cleanTopicString(t));
+      // "Whole document" from the server is the same as the all-topics option
+      rawTopics = [allLabel, ...goodTopics.filter(t => !/^(whole document|সম্পূর্ণ নোট)$/i.test(t)).map(t => cleanTopicString(t))];
     } else if (doc?.filename) {
       rawTopics = extractTopicsFromFilename(doc.filename);
     }
@@ -275,15 +277,24 @@ export default function QuizStudio({
         })
       });
 
+      if (res.status === 422) {
+        const err = await res.json().catch(() => ({}));
+        setLoading(false);
+        setToastMsg(err.detail || 'This document needs to be opened in the Knowledge Vault again.');
+        return;
+      }
       if (res.ok) {
         const data = await res.json();
-        if (data && data.questions && data.questions.length >= count) {
+        // A short document can give fewer questions than asked: still use them (never pad with unrelated ones)
+        if (data && data.questions && data.questions.length > 0) {
           setQuiz(data);
           const limitSeconds = (data.time_limit_minutes || getStandardQuizMinutes(count)) * 60;
           setTimeRemaining(limitSeconds);
           setTimerKey((k) => k + 1);
           setLoading(false);
-          setToastMsg(`Generated fresh assessment with ${data.questions.length} adaptive questions.`);
+          setToastMsg(data.questions.length < count
+            ? `Your notes had enough material for ${data.questions.length} different questions.`
+            : `Generated fresh assessment with ${data.questions.length} adaptive questions.`);
           return;
         }
       }
@@ -370,6 +381,7 @@ export default function QuizStudio({
       if (res.ok) {
         const report = await res.json();
         setGradingReport(report);
+        loadMastery().catch(() => null);   // keep this browser's copy of Mastery up to date
         setSubmitting(false);
         return;
       }
@@ -711,7 +723,7 @@ export default function QuizStudio({
             </span>
           </div>
 
-          <div className="flex items-center gap-3 text-[10.5px] text-slate-400 font-mono self-start sm:self-center">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-slate-400 font-mono self-start sm:self-center min-w-0">
             <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-blue-500 inline-block" /> Current</span>
             <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500 inline-block" /> Answered</span>
             <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-600 inline-block" /> Unanswered</span>

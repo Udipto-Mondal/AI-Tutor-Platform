@@ -91,42 +91,81 @@ def _topic_for(chunk: DocumentChunk, request_topic: Optional[str]) -> str:
 
 # ───────────────────────── LLM path ─────────────────────────
 
-def generate_quiz_with_llm(chunks: List[DocumentChunk], request: QuizGenerationRequest) -> Optional[List[QuizQuestion]]:
-    if not llm_available() or not chunks:
-        return None
+_QUESTION_BOILERPLATE = set(content_words(
+    "explain what your notes say about in your own words according to which word completes this sentence "
+    "write answer step by step hand describe"))
 
+
+def _norm_words(text: str) -> set:
+    return set(content_words(text or "")) - _QUESTION_BOILERPLATE
+
+
+def _is_duplicate(q: QuizQuestion, existing: List[QuizQuestion]) -> bool:
+    """Same question asked twice (in other words), or two MCQs with the same right answer."""
+    words = _norm_words(q.question_text)
+    for e in existing:
+        other = _norm_words(e.question_text)
+        if words and other and len(words & other) / max(1, len(words | other)) >= 0.6:
+            return True
+        if q.options and e.options and q.correct_option and e.correct_option:
+            a = next((o.text for o in q.options if o.key == q.correct_option), "")
+            b = next((o.text for o in e.options if o.key == e.correct_option), "")
+            if a and b and a.strip().lower() == b.strip().lower() and len(a.split()) >= 2:
+                return True
+    return False
+
+
+def _llm_questions(chunks: List[DocumentChunk], request: QuizGenerationRequest, count: int,
+                   avoid: List[QuizQuestion], want_hw: bool) -> List[QuizQuestion]:
     labelled = {f"P{i+1}": c for i, c in enumerate(chunks)}
-    context = "\n\n".join(f"[{label}] {_clean_text(c.content)[:1500]}" for label, c in labelled.items())
-    want_hw = "Make exactly one question of type handwritten_derivation (a worked, step-by-step answer)." \
-        if request.include_handwritten else "Do not use handwritten_derivation."
+    context = "\n\n".join(f"[{label}] {_clean_text(c.content)[:1800]}" for label, c in labelled.items())
+    hw_rule = ("Make exactly one question of type handwritten_derivation: a worked, step-by-step answer "
+               "(a calculation, derivation or multi-step explanation) the student writes by hand."
+               if want_hw else "Do not use handwritten_derivation.")
     topic_hint = (request.topics or [""])[0]
+    if topic_hint.strip().lower() in ALL_TOPICS_LABELS:
+        topic_hint = ""
+    avoid_text = "\n".join(f"- {q.question_text}" for q in avoid) or "(none)"
+    level = {"easy": "recall of key facts and definitions",
+             "medium": "understanding: explain why/how, compare, apply a rule to a simple case",
+             "hard": "application and analysis: multi-step problems, predicting outcomes, spotting misconceptions"}
+    data = generate_json(f"""You are an expert teacher writing an exam strictly from the student's notes below.
+Write {count} questions. Difficulty: {request.difficulty.value} ({level.get(request.difficulty.value, "")}).
+{hw_rule}
+Mix "mcq" and "short_answer" (about half each).{f' Focus on: "{topic_hint}".' if topic_hint else ' Cover different parts of the notes.'}
 
-    data = generate_json(f"""You are an expert tutor writing a quiz strictly from the student's notes below.
-Write {request.num_questions} questions, difficulty "{request.difficulty.value}". {want_hw}
-Mix mcq and short_answer. Focus topic (if any): "{topic_hint}".
 Rules:
-- Every question must be answerable from ONE passage; give that passage label in "source".
-- MCQ: exactly 4 options A-D, one clearly correct, distractors plausible for this subject.
-- Never use page numbers, headers or formatting as an answer.
-- "expected_answer" is a complete model answer in plain sentences (this is what answers are marked against).
-- "topic" is a short concept name (2-5 words), not a sentence.
-- Write in the same language as the notes.
+- Each question tests a DIFFERENT idea. Never ask the same thing twice in other words.
+- Prefer questions that check understanding (why, how, what happens if, calculate) over copying a sentence.
+- No fill-in-the-blank and no "which word completes this sentence".
+- MCQ: exactly 4 options A-D, one clearly correct. Wrong options must be plausible for this subject
+  (common misconceptions, related quantities or rules), similar in length and style to the right one.
+- Every question must be answerable from the notes; give the passage label it relies on in "source".
+- "expected_answer": a complete model answer in plain sentences, covering every point the question asks for.
+- "topic": a specific concept name from the notes, 2 to 5 words (for example "Series circuits", not "Key findings").
+- Write maths in LaTeX inside $...$ and double every backslash for JSON (for example \\\\frac{{V}}{{R}}).
+- Write in the same language as the notes. Never use page numbers or headers as answers.
+
+Questions already used (do not repeat these ideas):
+{avoid_text}
 
 Notes:
-{context[:12000]}
+{context[:14000]}
 
 Reply ONLY with a JSON array of objects:
 {{"question_type": "mcq"|"short_answer"|"handwritten_derivation", "topic": "...", "question_text": "...",
  "options": [{{"key":"A","text":"..."}}, ...], "correct_option": "A", "expected_answer": "...",
  "explanation": "...", "source": "P1",
- "rubric": [{{"criterion":"...","points":0.5,"description":"..."}}]}}""", timeout=45)
+ "rubric": [{{"criterion":"...","points":0.5,"description":"..."}}]}}""", timeout=50, attempts=3)
 
     if not isinstance(data, list):
-        return None
-
-    questions: List[QuizQuestion] = []
+        return []
+    all_text = "\n\n".join(_clean_text(c.content) for c in chunks)
+    out: List[QuizQuestion] = []
     for item in data:
         try:
+            if not isinstance(item, dict):
+                continue
             q_type = QuestionType(item.get("question_type", "mcq"))
             text = str(item.get("question_text", "")).strip()
             expected = str(item.get("expected_answer", "")).strip()
@@ -134,10 +173,12 @@ Reply ONLY with a JSON array of objects:
             options = None
             correct = None
             if q_type == QuestionType.MCQ:
+                raw_opts = item.get("options", [])
+                if raw_opts and isinstance(raw_opts[0], str):        # ["...", "..."] form
+                    raw_opts = [{"key": "ABCD"[i], "text": t} for i, t in enumerate(raw_opts[:4])]
                 options = [QuestionOption(key=str(o["key"]).strip().upper()[:1], text=str(o["text"]).strip())
-                           for o in item.get("options", [])]
+                           for o in raw_opts]
                 correct = str(item.get("correct_option", "")).strip().upper()[:1]
-                # Check step: reject malformed MCQs
                 if len(options) != 4 or correct not in {o.key for o in options} or \
                         len({o.text.lower() for o in options}) != 4:
                     continue
@@ -147,8 +188,9 @@ Reply ONLY with a JSON array of objects:
             if item.get("rubric") and q_type != QuestionType.MCQ:
                 rubric = [RubricItem(criterion=str(r.get("criterion", "Criterion")),
                                      points=float(r.get("points", 0.5)),
-                                     description=str(r.get("description", ""))) for r in item["rubric"]]
-            questions.append(QuizQuestion(
+                                     description=str(r.get("description", ""))) for r in item["rubric"]
+                          if isinstance(r, dict)] or None
+            q = QuizQuestion(
                 id=f"q_{uuid.uuid4().hex[:6]}",
                 question_type=q_type,
                 topic=str(item.get("topic") or (src and _topic_for(src, topic_hint)) or "Study notes")[:80],
@@ -160,13 +202,35 @@ Reply ONLY with a JSON array of objects:
                 explanation=str(item.get("explanation", "")).strip() or expected,
                 rubric=rubric,
                 source_chunks=[src.id] if src else [],
-            ))
+                source_text=(_clean_text(src.content) if src else all_text)[:3000],
+            )
+            if _is_duplicate(q, avoid + out):
+                continue
+            out.append(q)
         except Exception as e:
             print(f"[QuizAgent] Skipping malformed LLM question: {e}")
+    return out
 
+
+def generate_quiz_with_llm(chunks: List[DocumentChunk], request: QuizGenerationRequest) -> Optional[List[QuizQuestion]]:
+    if not llm_available() or not chunks:
+        return None
+    questions = _llm_questions(chunks, request, request.num_questions, [], request.include_handwritten)
+    if questions and len(questions) < request.num_questions:
+        # Ask once more for the missing ones, listing what we already have so nothing repeats.
+        has_hw = any(q.question_type == QuestionType.HANDWRITTEN_DERIVATION for q in questions)
+        more = _llm_questions(chunks, request, request.num_questions - len(questions), questions,
+                              request.include_handwritten and not has_hw)
+        questions += more
+    if not questions:
+        return None
     if len(questions) < request.num_questions:
-        print(f"[QuizAgent] LLM returned {len(questions)}/{request.num_questions} valid questions; topping up from templates.")
-        questions += _generate_from_chunks(chunks, request)[: request.num_questions - len(questions)]
+        print(f"[QuizAgent] LLM gave {len(questions)}/{request.num_questions} usable questions; topping up from templates.")
+        for q in _generate_from_chunks(chunks, request):
+            if len(questions) >= request.num_questions:
+                break
+            if not _is_duplicate(q, questions):
+                questions.append(q)
     return questions[: request.num_questions]
 
 
@@ -224,6 +288,20 @@ def generate_heuristic_quiz(context_text: str, request: QuizGenerationRequest) -
     return _generate_default_dl_quiz(request)
 
 
+def _word_kind(w: str) -> str:
+    """Rough word type, so the wrong options are the same kind of word as the right one."""
+    lw = w.lower()
+    if any("\u0980" <= ch <= "\u09FF" for ch in lw):
+        return "noun"
+    if lw.endswith("ly"):
+        return "adverb"
+    if lw.endswith(("ing", "ed", "ise", "ize", "ate", "ates", "ises", "izes")):
+        return "verb"
+    if lw.endswith(("ous", "ive", "ible", "able", "al", "ic", "ful", "less", "ent", "ant")):
+        return "adjective"
+    return "noun"
+
+
 def _generate_from_chunks(chunks: List[DocumentChunk], request: QuizGenerationRequest) -> List[QuizQuestion]:
     pairs = _sentences_with_source(chunks)
     if len(pairs) < 3:
@@ -248,11 +326,15 @@ def _generate_from_chunks(chunks: List[DocumentChunk], request: QuizGenerationRe
         i = same_sorted.index(sentence) if sentence in same_sorted else 0
         return " ".join(same_sorted[max(0, i - 1): i + 2])
 
-    for sentence, chunk in pairs * 3:
+    used_sentences, used_terms = set(), set()
+    for sentence, chunk in pairs:
         if len(questions) >= needed:
             break
+        if sentence in used_sentences:
+            continue                                  # one question per sentence: no near-repeats
         sent_terms = [t for t in terms if re.search(rf"(?<!\w){re.escape(t)}(?!\w)", sentence)]
-        term = next((t for t in sent_terms if (sentence, t) not in used), None)
+        term = next((t for t in sent_terms if t.lower() not in used_terms and _word_kind(t) == "noun"), None) \
+            or next((t for t in sent_terms if t.lower() not in used_terms), None)
         topic = _topic_for(chunk, request_topic)
         n = len(questions)
 
@@ -274,14 +356,19 @@ def _generate_from_chunks(chunks: List[DocumentChunk], request: QuizGenerationRe
                 rubric=[RubricItem(criterion="Key ideas from the notes", points=0.6, description="Covers the main points of the passage"),
                         RubricItem(criterion="Accuracy", points=0.4, description="Nothing contradicts the notes")],
                 source_chunks=[chunk.id],
+                source_text=_clean_text(chunk.content)[:3000],
             ))
             used.add((sentence, term))
+            used_sentences.add(sentence)
+            used_terms.add(str(term).lower())
             continue
 
         # Fill-in-the-blank MCQ: the blanked word plus three other terms from the same notes.
         if term:
-            distractors = [t for t in terms if t.lower() != term.lower() and t not in sent_terms]
-            # Prefer distractors that look like the answer (similar length) so the right one does not stand out.
+            kind = _word_kind(term)
+            distractors = [t for t in terms if t.lower() != term.lower() and t not in sent_terms
+                           and _word_kind(t) == kind and t.lower().rstrip("s") != term.lower().rstrip("s")]
+            # Prefer distractors that look like the answer (same word type, similar length).
             distractors.sort(key=lambda t: abs(len(t) - len(term)) + random.random() * 3)
             if len(distractors) < 3:
                 continue
@@ -299,10 +386,17 @@ def _generate_from_chunks(chunks: List[DocumentChunk], request: QuizGenerationRe
                 correct_option=correct, expected_answer=f"{correct}: {term}",
                 explanation=f"From your notes: \"{sentence}\"",
                 source_chunks=[chunk.id],
+                source_text=_clean_text(chunk.content)[:3000],
             ))
             used.add((sentence, term))
+            used_sentences.add(sentence)
+            used_terms.add(term.lower())
 
-    return questions[:needed]
+    unique: List[QuizQuestion] = []
+    for q in questions:
+        if not _is_duplicate(q, unique):
+            unique.append(q)
+    return unique[:needed]
 
 
 def _generate_from_context(context_text: str, request: QuizGenerationRequest) -> List[QuizQuestion]:
@@ -712,7 +806,7 @@ def _generate_default_dl_quiz(request: QuizGenerationRequest) -> List[QuizQuesti
 
     return result[:needed]
 
-def _retrieve_chunks(request: QuizGenerationRequest) -> List[DocumentChunk]:
+def _retrieve_chunks(request: QuizGenerationRequest, allowed_doc_ids: Optional[List[str]] = None) -> List[DocumentChunk]:
     """Chunks from the selected document(s), ranked by the chosen topic when there is one."""
     topic = (request.topics or [None])[0]
     specific_topic = topic and topic.strip().lower() not in ALL_TOPICS_LABELS
@@ -721,6 +815,8 @@ def _retrieve_chunks(request: QuizGenerationRequest) -> List[DocumentChunk]:
         from app.db.storage import storage as _storage
         doc_chunks: List[DocumentChunk] = []
         for doc_id in request.doc_ids:
+            if allowed_doc_ids is not None and _storage.get_document(doc_id) and doc_id not in allowed_doc_ids:
+                continue                      # someone else's document
             doc_chunks.extend(_storage.get_document_chunks(doc_id))
         if not doc_chunks and request.context_text:
             from app.services.rag.ingestion import chunk_text
@@ -743,20 +839,24 @@ def _retrieve_chunks(request: QuizGenerationRequest) -> List[DocumentChunk]:
         return [doc_chunks[int(i * step)] for i in range(8)]
 
     if specific_topic:
-        return vector_store.query(topic, top_k=6)
+        return vector_store.query(topic, top_k=6, doc_ids=allowed_doc_ids) if allowed_doc_ids != [] else []
     return []
 
 
-def create_quiz(request: QuizGenerationRequest) -> Quiz:
-    chunks = _retrieve_chunks(request)
+def create_quiz(request: QuizGenerationRequest, allowed_doc_ids: Optional[List[str]] = None) -> Quiz:
+    chunks = _retrieve_chunks(request, allowed_doc_ids)
     print(f"[QuizAgent] Retrieved {len(chunks)} chunks for doc_ids={request.doc_ids}, topics={request.topics}, "
           f"llm={'on' if llm_available() else 'off'}")
 
     generated_questions = generate_quiz_with_llm(chunks, request)
     if not generated_questions:
         generated_questions = _generate_from_chunks(chunks, request)
-    if len(generated_questions) < request.num_questions:
-        # Not enough usable text in the notes: top up from the built-in pool rather than invent from junk.
+    if request.doc_ids and not chunks:
+        raise ValueError("This document is not on the server any more and no text was sent with the request. "
+                         "Open it in the Knowledge Vault again so it can be re-sent.")
+    if len(generated_questions) < request.num_questions and not request.doc_ids:
+        # No document chosen: top up from the built-in sample pool. With a document chosen we never
+        # mix in unrelated questions; a short document simply gives a shorter quiz.
         pool = _generate_default_dl_quiz(request.model_copy(update={"num_questions": max(12, request.num_questions)}))
         by_type = {}
         for q in pool:

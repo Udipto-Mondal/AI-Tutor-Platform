@@ -11,25 +11,27 @@ from app.services.rag.vector_store import vector_store
 from app.core.config import settings
 from app.services.llm import generate_text, llm_available
 
-def _resolve_doc_ids(request: SocraticTutorRequest) -> Optional[List[str]]:
+def _resolve_doc_ids(request: SocraticTutorRequest, allowed: Optional[List[str]] = None) -> Optional[List[str]]:
     """Use the doc ids the UI sent; otherwise match the topic against document filenames."""
     from app.db.storage import storage
     if request.doc_ids:
-        known = [d for d in request.doc_ids if storage.get_document(d)]
+        known = [d for d in request.doc_ids if storage.get_document(d) and (allowed is None or d in allowed)]
         if known:
             return known
     topic = (request.current_topic or "").strip().lower()
     if topic:
         for d in storage.get_all_documents():
+            if allowed is not None and d.id not in allowed:
+                continue
             stem = re.sub(r"\.(pdf|md|txt|docx?)$", "", d.filename, flags=re.IGNORECASE).replace("_", " ").lower()
             if stem and (stem in topic or topic in stem):
                 return [d.id]
     return None
 
 
-def run_socratic_tutor(request: SocraticTutorRequest) -> SocraticTutorResponse:
+def run_socratic_tutor(request: SocraticTutorRequest, allowed_doc_ids: Optional[List[str]] = None) -> SocraticTutorResponse:
     # 1. Retrieve passages from the student's selected document only
-    doc_ids = _resolve_doc_ids(request)
+    doc_ids = _resolve_doc_ids(request, allowed_doc_ids)
     browser_passages = [p for p in (request.context_chunks or []) if p and p.strip()][:5]
     if doc_ids:
         retrieved_chunks = vector_store.query(request.message, top_k=3, doc_ids=doc_ids)
@@ -41,7 +43,9 @@ def run_socratic_tutor(request: SocraticTutorRequest) -> SocraticTutorResponse:
         retrieved_chunks = [DocumentChunk(id=f"browser_{i}", doc_id="browser", doc_name=name, chunk_index=i,
                                           content=p[:3000]) for i, p in enumerate(browser_passages)]
     else:
-        retrieved_chunks = vector_store.query(request.message, top_k=3)
+        # No document chosen: search only documents this student may read
+        retrieved_chunks = (vector_store.query(request.message, top_k=3, doc_ids=allowed_doc_ids)
+                            if allowed_doc_ids != [] else [])
     context_text = "\n\n".join([f"[{c.doc_name}, passage {c.chunk_index}]: {c.content}" for c in retrieved_chunks])
     citations = [f"{c.doc_name} (Chunk #{c.chunk_index})" for c in retrieved_chunks]
 

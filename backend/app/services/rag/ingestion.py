@@ -95,18 +95,15 @@ def extract_topics_from_text(text: str) -> List[str]:
             if len(clean_m) > 3 and clean_m not in cleaned_topics:
                 cleaned_topics.append(clean_m)
 
-    # 4. Fallback domain candidates
+    # 4. No headings: name the main concepts (Gemini if available, else frequent key phrases)
     if not cleaned_topics:
-        candidates = [
-            "Neural Networks", "Optimization", "Backpropagation", "CNNs", "Complexity", "Data Structures",
-            "হুমায়ূন আহমেদ", "নিষাদ", "বাংলা সাহিত্য", "উপন্যাস", "চরিত্র চিত্রণ", "কাহিনী সংক্ষেপ"
-        ]
-        cleaned_topics = [c for c in candidates if c.lower() in text.lower()]
+        cleaned_topics = _concept_topics(text)
 
-    # 5. Default topical sections if still none found
+    # 5. Still nothing usable: one honest topic for the whole document
     if not cleaned_topics:
-        cleaned_topics = ["Introduction & Overview", "Core Themes & Context", "Key Discussion & Analysis"]
-        
+        is_bangla = bool(re.search(r"[\u0980-\u09FF]", text[:2000]))
+        cleaned_topics = ["সম্পূর্ণ নোট" if is_bangla else "Whole document"]
+
     # Drop junk captured from PDFs (dot leaders, cut-off fragments, citation markers)
     def _is_good(t: str) -> bool:
         t = t.strip()
@@ -117,7 +114,64 @@ def extract_topics_from_text(text: str) -> List[str]:
                 and letters >= 0.7 * len(t.replace(" ", "")) and "...." not in t
                 and not re.search(r"[(\[,]\s*$", t))
     good = [t.strip(" .,:;-") for t in cleaned_topics if _is_good(t)]
-    return good[:8] if good else ["Introduction & Overview", "Core Themes & Context", "Key Discussion & Analysis"]
+    if not good:
+        good = _concept_topics(text) or ["Whole document"]
+    return good[:8]
+
+
+_TOPIC_STOP = set("""the and for with from that this these those into onto over under about between through each every
+which when where while there their they them then than also such only very more most much many some what will would
+could should have has had been being were was are is its it as at by be or an a of to in on not can may used using
+use one two three first second third other another same total given gives give called measured""".split())
+
+
+def _concept_topics(text: str) -> List[str]:
+    """Topic names for a document without headings."""
+    sample = re.sub(r"\s+", " ", text or "")[:8000]
+    if len(sample.split()) < 30:
+        return []
+    try:
+        from app.services.llm import generate_json, llm_available
+        if llm_available():
+            data = generate_json(f"""List the 3 to 6 main concepts these study notes teach, as short topic names
+(2 to 5 words each, sentence case like "Ohm's law" or "Series circuits", in the notes' own language), in the order they appear.
+Reply ONLY with a JSON array of strings.
+
+Notes:
+{sample}""", timeout=20)
+            if isinstance(data, list):
+                names = [str(x).strip(" .,:;-") for x in data if isinstance(x, str) and 2 < len(x.strip()) < 45]
+                if names:
+                    return names[:6]
+    except Exception as e:
+        print(f"[Ingestion] Concept topics via LLM failed: {e}")
+
+    # Heuristic: named laws/rules, then repeated two-word phrases, then repeated words
+    from collections import Counter
+    named = Counter(m.strip() for m in re.findall(
+        r"\b([A-Z][a-z]+'s(?:\s+[a-z]+){0,2}\s+(?:law|rule|theorem|principle|equation|effect))", sample))
+    words = re.findall(r"[A-Za-z][A-Za-z\-]+|[\u0980-\u09FF]+", sample)
+    low = [w.lower() for w in words]
+    bigrams = Counter(f"{a} {b}" for a, b in zip(low, low[1:])
+                      if a not in _TOPIC_STOP and b not in _TOPIC_STOP and len(a) > 3 and len(b) > 3)
+    singles = Counter(w for w in low if w not in _TOPIC_STOP and len(w) > 5)
+    picks: List[str] = []
+
+    def add(phrase: str):
+        key = phrase.lower()
+        if any(key in p.lower() or p.lower() in key for p in picks):
+            return
+        picks.append(phrase[:1].upper() + phrase[1:])
+
+    for p, _ in named.most_common(3):
+        add(p)
+    for p, n in bigrams.most_common(10):
+        if n >= 2 and len(picks) < 6:
+            add(p)
+    for p, n in singles.most_common(10):
+        if n >= 3 and len(picks) < 4:
+            add(p)
+    return picks[:6]
 
 CHUNKER_VERSION = 2
 PARA_MARK = "\u2063"  # invisible separator, turned into a newline when the chunk is joined

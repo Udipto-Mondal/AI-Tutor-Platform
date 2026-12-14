@@ -12,42 +12,26 @@ import {
   Zap,
   RefreshCw
 } from 'lucide-react';
+import { loadMastery, readMasteryCopy } from '../utils/masteryCopy';
 
-const DEFAULT_FALLBACK_PROFILE = {
-  student_id: 'default_student',
-  overall_proficiency: 0.68,
-  learning_velocity: 1.25,
-  weak_topics: ['Backpropagation & Gradients', 'Activation Functions'],
-  recommended_focus: 'Backpropagation & Gradients',
-  topic_breakdown: [
-    { topic: 'Neural Network Architecture', mastery_score: 0.85, attempts_count: 5, correct_count: 4, predicted_weak_risk: 0.15, status: 'Mastered' },
-    { topic: 'Backpropagation & Gradients', mastery_score: 0.42, attempts_count: 6, correct_count: 2, predicted_weak_risk: 0.58, status: 'Needs Remediation' },
-    { topic: 'Activation Functions', mastery_score: 0.55, attempts_count: 4, correct_count: 2, predicted_weak_risk: 0.45, status: 'In Progress' },
-    { topic: 'Loss Functions & Optimization', mastery_score: 0.72, attempts_count: 5, correct_count: 3, predicted_weak_risk: 0.28, status: 'In Progress' },
-    { topic: 'Convolutional Neural Networks', mastery_score: 0.78, attempts_count: 4, correct_count: 3, predicted_weak_risk: 0.22, status: 'Mastered' },
-    { topic: 'Regularization & Dropout', mastery_score: 0.65, attempts_count: 3, correct_count: 2, predicted_weak_risk: 0.35, status: 'In Progress' }
-  ]
-};
+
 
 export default function MasteryRadar({ onNavigateToStudyPlan, onStartQuizWithTopic }) {
-  const [profile, setProfile] = useState(DEFAULT_FALLBACK_PROFILE);
-  const [loading, setLoading] = useState(false);
+  const [profile, setProfile] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [isLiveConnected, setIsLiveConnected] = useState(false);
 
   const fetchProfile = async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/analytics/mastery/default_student');
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.topic_breakdown && data.topic_breakdown.length > 0) {
-          setProfile(data);
-          setIsLiveConnected(true);
-        }
-      }
+      const data = await loadMastery();
+      setIsLiveConnected(true);
+      setProfile(data);
     } catch (e) {
-      console.warn('Backend connecting, using baseline telemetry:', e);
+      console.warn('Mastery server not reachable:', e);
       setIsLiveConnected(false);
+      const copy = readMasteryCopy();
+      setProfile(copy || { topic_breakdown: [], weak_topics: [], overall_proficiency: 0, learning_velocity: 1 });
     } finally {
       setLoading(false);
     }
@@ -57,7 +41,28 @@ export default function MasteryRadar({ onNavigateToStudyPlan, onStartQuizWithTop
     fetchProfile();
   }, []);
 
-  const topics = profile.topic_breakdown || DEFAULT_FALLBACK_PROFILE.topic_breakdown;
+  if (loading && !profile) {
+    return (
+      <div className="glass-panel p-8 text-center text-slate-400 text-sm">Loading your mastery…</div>
+    );
+  }
+
+  if (!profile?.topic_breakdown?.length) {
+    return (
+      <div className="glass-panel p-8 sm:p-10 text-center space-y-4 border-blue-500/25">
+        <Target className="h-10 w-10 text-blue-400 mx-auto" />
+        <h1 className="text-xl sm:text-2xl font-extrabold text-white">No quiz results yet</h1>
+        <p className="text-slate-400 text-sm max-w-md mx-auto">
+          Your Mastery Radar is built from your own quiz answers. Take a quiz on one of your documents and your topics will appear here.
+        </p>
+        <button onClick={() => onStartQuizWithTopic && onStartQuizWithTopic()} className="btn-primary text-sm py-2 px-4">
+          Take a quiz
+        </button>
+      </div>
+    );
+  }
+
+  const topics = profile.topic_breakdown;
   const numTopics = topics.length;
 
   // Generate SVG Radar points

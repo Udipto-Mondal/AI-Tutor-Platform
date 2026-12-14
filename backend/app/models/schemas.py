@@ -31,11 +31,14 @@ class DocumentInfo(BaseModel):
     uploaded_at: datetime
     num_chunks: int
     topics_covered: List[str] = []
+    owner_id: Optional[str] = None      # None = shared sample, readable by everyone
+    text_source: Optional[str] = None   # "ocr" when the text was read from page images
 
 class IngestionResponse(BaseModel):
     success: bool
     document: DocumentInfo
     message: str
+    ocr_started: bool = False   # True when the PDF's text layer is broken and Gemini is reading the pages
 
 # --- Quiz Generation Models ---
 class QuestionOption(BaseModel):
@@ -59,6 +62,7 @@ class QuizQuestion(BaseModel):
     explanation: str
     rubric: Optional[List[RubricItem]] = None  # For Short answer & Handwritten
     source_chunks: List[str] = []
+    source_text: Optional[str] = None   # the passage of the notes this question came from (used for marking)
 
 class Quiz(BaseModel):
     id: str

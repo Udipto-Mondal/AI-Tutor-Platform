@@ -56,30 +56,63 @@ def overlap_score(answer: str, reference: str) -> Dict[str, float]:
             "answer_terms": float(len(ans_set))}
 
 
-def grade_text_answer(question_text: str, answer: str, reference: str) -> Dict:
+def grade_text_answer(question_text: str, answer: str, reference: str, source_text: Optional[str] = None) -> Dict:
     """
     Returns {"score": 0..1, "feedback": str, "missing": [str], "method": "llm"|"overlap"}.
+
+    `reference` is the model answer; `source_text` is the passage of the student's
+    notes the question came from. The marker sees both, so a correct fact that is in
+    the notes but not in the short model answer is never called "not in the notes".
     """
     answer = (answer or "").strip()
     if not answer:
         return {"score": 0.0, "feedback": "No answer was given.", "missing": [], "method": "none"}
+    source_text = (source_text or "").strip()
 
     if llm_available():
-        data = generate_json(f"""You are a fair examiner. Mark the student's answer against the reference material.
-Question: {question_text}
-Reference (from the student's own notes): {reference[:2500]}
-Student answer: {answer[:2500]}
+        data = generate_json(f"""You are a fair, generous examiner marking one short answer.
 
-Give credit for correct ideas in the student's own words. Do not require the exact wording.
-Reply ONLY with JSON: {{"score": <number 0 to 1>, "feedback": "<one or two sentences to the student>", "missing": ["<key idea missed>", ...]}}""")
-        if isinstance(data, dict) and "score" in data:
+QUESTION: {question_text}
+
+MODEL ANSWER (a guide, not a checklist of exact words): {reference[:2000]}
+
+THE STUDENT'S NOTES FOR THIS QUESTION: {(source_text or "(same as the model answer)")[:3500]}
+
+STUDENT ANSWER: {answer[:2500]}
+
+How to mark:
+1. Work out the key ideas the QUESTION actually asks for (usually 1 to 4).
+2. For each one, decide whether the student stated it, in any wording, symbols or formula
+   (for example "V = IR" states Ohm's law). Read the whole answer before deciding.
+3. Extra correct facts never lose marks, even if they are not in the model answer.
+   Only a statement that is wrong or contradicts the notes loses marks.
+4. score = share of the key ideas stated correctly: 1.0 when all are there, even if brief.
+5. "missing" lists ONLY key ideas the question asks for that the student truly did not state.
+   Never list something the student wrote. Empty list when the answer is complete.
+6. Feedback: one or two sentences to the student. Never claim something is absent from the notes
+   unless it is absent from BOTH the model answer and the notes above.
+
+Reply ONLY with JSON: {{"key_ideas": ["..."], "stated": [true/false for each], "score": <0 to 1>, "feedback": "...", "missing": ["..."]}}""", timeout=30)
+        if isinstance(data, dict) and ("score" in data or "stated" in data):
             try:
-                s = max(0.0, min(1.0, float(data["score"])))
+                stated = data.get("stated")
+                if isinstance(stated, list) and stated and all(isinstance(x, bool) for x in stated):
+                    s = sum(stated) / len(stated)       # the score follows the idea-by-idea decision
+                else:
+                    s = float(data["score"])
+                s = max(0.0, min(1.0, s))
+                missing = [str(m) for m in (data.get("missing") or []) if str(m).strip()][:4]
+                if s >= 0.999:
+                    missing = []
                 return {"score": round(s, 2), "feedback": str(data.get("feedback", "")),
-                        "missing": [str(m) for m in data.get("missing", [])][:4], "method": "llm"}
-            except (TypeError, ValueError):
+                        "missing": missing, "method": "llm"}
+            except (TypeError, ValueError, KeyError):
                 pass
 
+    if source_text and len(content_words(source_text)) > len(content_words(reference)):
+        # Without an LLM, also accept terms from the source passage (credit the better match).
+        a, b = overlap_score(answer, reference), overlap_score(answer, source_text)
+        reference = reference if a["score"] >= b["score"] else source_text
     o = overlap_score(answer, reference)
     ref_terms = list(dict.fromkeys(content_words(reference)))
     ans_terms = set(content_words(answer))

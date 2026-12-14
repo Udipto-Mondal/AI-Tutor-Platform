@@ -2,7 +2,8 @@
 Quiz Generation & Management API Routes.
 """
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
+from app.core.user import current_user, visible_doc_ids
 from app.models.schemas import Quiz, QuizGenerationRequest
 from app.services.rag.quiz_agent import create_quiz
 from app.db.storage import storage
@@ -14,13 +15,15 @@ router = APIRouter(prefix="/quiz", tags=["Quiz Generation Agent"])
 @router.post("/generate", response_model=Quiz)
 # Plain def (not async): FastAPI runs it in a worker thread, so a slow Gemini call
 # cannot freeze the server and fail the host's health check.
-def generate_quiz(request: QuizGenerationRequest):
+def generate_quiz(request: QuizGenerationRequest, http: Request):
     """Generate an adaptive multi-format quiz grounded in indexed study notes."""
     try:
-        quiz = create_quiz(request)
+        quiz = create_quiz(request, allowed_doc_ids=visible_doc_ids(current_user(http)))
         storage.save_quiz(quiz)
         logger.info("Generated quiz '%s' (%d questions, difficulty=%s)", quiz.id, len(quiz.questions), request.difficulty.value)
         return quiz
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         logger.exception("Failed to generate quiz")
         raise HTTPException(status_code=500, detail=f"Failed to generate quiz: {str(e)}")

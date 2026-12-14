@@ -8,7 +8,7 @@ import json
 import joblib
 import pandas as pd
 import numpy as np
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone
 
 from app.models.schemas import (
@@ -84,34 +84,46 @@ class KnowledgeTracingService:
         existing_topics_map = {r.topic: r for r in current_profile.topic_breakdown}
         updated_records = []
         weak_topics = []
-        
+
+        # Group this quiz's answers by topic first, so a topic with several questions
+        # is updated once (not once per question, overwriting itself).
+        by_topic: Dict[str, List] = {}
         for q_res in report.question_results:
-            topic = q_res.topic
+            by_topic.setdefault(q_res.topic, []).append(q_res)
+
+        for topic, results in by_topic.items():
             prior = existing_topics_map.get(topic)
-            
             prior_attempts = prior.attempts_count if prior else 0
             prior_correct = prior.correct_count if prior else 0
             hist_acc = (prior_correct / prior_attempts) if prior_attempts > 0 else 0.5
-            
-            consec_err = 0 if q_res.is_correct else ((prior.attempts_count - prior.correct_count) if prior else 1)
-            hw_score = q_res.score if q_res.question_type.value == "handwritten_derivation" else 0.8
-            
+
+            new_attempts = prior_attempts + len(results)
+            new_correct = prior_correct + sum(1 for r in results if r.is_correct)
+            last = results[-1]
+            consec_err = 0
+            for r in reversed(results):
+                if r.is_correct:
+                    break
+                consec_err += 1
+            hw = [r.score for r in results if r.question_type.value == "handwritten_derivation"]
+
             risk = self.predict_weak_topic_risk(
                 topic=topic,
                 difficulty=3.0,
-                prior_attempts=prior_attempts + 1,
+                prior_attempts=new_attempts,
                 hist_accuracy=hist_acc,
                 consecutive_errors=consec_err,
                 days_since_last=1,
                 latency_sec=35.0,
-                handwritten_score=hw_score,
-                is_correct=1 if q_res.is_correct else 0
+                handwritten_score=(sum(hw) / len(hw)) if hw else 0.8,
+                is_correct=1 if last.is_correct else 0
             )
-            
-            new_attempts = prior_attempts + 1
-            new_correct = prior_correct + (1 if q_res.is_correct else 0)
-            new_mastery = round(1.0 - risk, 3)
-            
+
+            # Mastery is mostly the student's real accuracy on the topic (smoothed so one answer
+            # is not 0% or 100%), adjusted a little by the model's prediction for the next attempt.
+            accuracy = (new_correct + 1) / (new_attempts + 2)
+            new_mastery = round(max(0.0, min(1.0, 0.75 * accuracy + 0.25 * (1.0 - risk))), 3)
+
             if new_mastery >= 0.75:
                 status = "Mastered"
             elif new_mastery >= 0.50:
@@ -119,17 +131,17 @@ class KnowledgeTracingService:
             else:
                 status = "Needs Remediation"
                 weak_topics.append(topic)
-                
+
             updated_records.append(TopicMasteryRecord(
                 topic=topic,
                 mastery_score=new_mastery,
                 attempts_count=new_attempts,
                 correct_count=new_correct,
-                predicted_weak_risk=risk,
+                predicted_weak_risk=round(risk, 4),
                 status=status,
                 last_reviewed=datetime.now(timezone.utc)
             ))
-            
+
         # Add topics that were not part of this quiz
         for topic_name, rec in existing_topics_map.items():
             if not any(r.topic == topic_name for r in updated_records):
@@ -138,6 +150,7 @@ class KnowledgeTracingService:
                     weak_topics.append(rec.topic)
                     
         overall = sum(r.mastery_score for r in updated_records) / max(1, len(updated_records))
+        overall = overall if updated_records else 0.0
         
         return StudentMasteryReport(
             student_id=report.student_id,

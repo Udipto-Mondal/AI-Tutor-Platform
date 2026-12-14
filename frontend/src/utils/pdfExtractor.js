@@ -153,20 +153,10 @@ function processExtractedText(fullText, filename, numPages, pagesData = []) {
   const chapters = extractChapters(fullText, isBangla);
   
   // Extract topic list
-  let topics = [];
-  if (chapters.length > 0) {
-    topics = chapters.map(c => c.title).filter(t => isStudyTopic(t));
-  } else {
-    topics = generateFallbackTopics(fullText, filename, isBangla);
-  }
-
-  // Ensure unique, clean topics
+  // Topics only from real section headings. Without headings the server names the
+  // concepts (e.g. "Ohm's law"); generic made-up names like "Key Findings" are not used.
+  const topics = chapters.length > 0 ? chapters.map(c => c.title).filter(t => isStudyTopic(t)) : [];
   const uniqueTopics = Array.from(new Set(topics.filter(t => t && t.trim().length > 2))).slice(0, 10);
-
-  // If still empty, supply default
-  if (uniqueTopics.length === 0) {
-    uniqueTopics.push(isBangla ? 'মূল বিষয়বস্তু ও বিশ্লেষণ' : 'Core Overview & Analysis');
-  }
 
   return {
     fullText,
@@ -311,59 +301,4 @@ function cleanHeading(str) {
     .replace(/\.{2,}/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-/**
- * Intelligent topic generation without noisy filenames
- */
-function generateFallbackTopics(text, filename, isBangla) {
-  const sample = (text || '').toLowerCase();
-  const cleanTitle = cleanDocumentTitle(filename);
-
-  if (isBangla) {
-    return [
-      `${cleanTitle}: মূল বিষয়বস্তু ও ভূমিকা`,
-      'প্রধান ঘটনাপ্রবাহ ও তথ্য বিশ্লেষণ',
-      'উদ্ধৃতি, উপাত্ত ও প্রেক্ষাপট অনুধাবন',
-      'সারমর্ম, ফলাফল ও সামগ্রিক মূল্যায়ন'
-    ];
-  }
-
-  // Detect explicit coding / CS algorithms content (strictly avoid false positives on words like 'graph' or 'complexity')
-  const isCoding = (
-    /\b(?:data structures?|binary search trees?|dynamic programming|asymptotic complexity|big-?o notation|hash maps?|linked lists?|breadth-first search|depth-first search|sorting algorithms?)\b/i.test(sample) ||
-    /\b(?:leetcode|cracking the coding|algorithms? and data structures?)\b/i.test(filename)
-  );
-
-  if (isCoding) {
-    return [
-      'Data Structures & Asymptotic Analysis',
-      'Algorithm Design & Edge Cases',
-      'Problem Solving & Invariants',
-      'System Architecture & Trade-offs'
-    ];
-  }
-
-  // Detect machine learning / neural networks content
-  const isML = (
-    /\b(?:neural networks?|gradient descent|loss function|backpropagation chain rule|convolutional neural|activation function)\b/i.test(sample) ||
-    /deep[\s_-]?learning|neural[\s_-]?network/i.test(filename)
-  );
-
-  if (isML) {
-    return [
-      'Neural Architectures & Forward Pass',
-      'Loss Functions & Optimization',
-      'Backpropagation & Gradients',
-      'Regularization & Convergence'
-    ];
-  }
-
-  // General academic, medical, research or corporate document
-  return [
-    `${cleanTitle}: Overview & Objectives`,
-    'Key Findings & Data Analysis',
-    'Methodologies, Observations & Evidence',
-    'Conclusions, Impact & Recommendations'
-  ];
 }

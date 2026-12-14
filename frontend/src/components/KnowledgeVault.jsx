@@ -33,7 +33,7 @@ import {
   getDeletedFilenames
 } from '../utils/documentStorage';
 import { extractDocumentContent, sanitizeExtractedText, cleanDocumentTitle, cleanTopicString, isMeaningfulHeading } from '../utils/pdfExtractor';
-import { saveDocumentText, getDocumentText } from '../utils/textStore';
+import { saveDocumentText, getDocumentText, saveDocumentFile, getDocumentFile, deleteDocumentFile } from '../utils/textStore';
 
 /* ─── Tiny Helpers ─────────────────────────────────────── */
 function fileIcon(type) {
@@ -350,13 +350,39 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
         const validServerDocs = (Array.isArray(data) ? data : []).filter(
           d => !deletedSet.has(d.filename) && !deletedSet.has(d.id)
         );
-        const existingIds = new Set(validServerDocs.map(d => d.filename));
+        const serverIds = new Set(validServerDocs.map(d => d.id));
         const currentLocal = getStoredDocuments().filter(
           loc => !deletedSet.has(loc.filename) && !deletedSet.has(loc.id)
         );
-        const merged = [...validServerDocs];
+        // The free server forgets uploads when it restarts. Send this browser's own
+        // documents back under their old ids, so quizzes, Leo and Inspect keep working.
         for (const loc of currentLocal) {
-          if (!existingIds.has(loc.filename)) {
+          if (serverIds.has(loc.id) || !loc.server_synced) continue;
+          const file = await getDocumentFile(loc.id);
+          if (!file) continue;
+          try {
+            const fd = new FormData();
+            fd.append('file', file);
+            fd.append('doc_id', loc.id);
+            const r = await fetch('/api/documents/upload', { method: 'POST', body: fd });
+            if (r.ok) {
+              const data = await r.json();
+              if (data?.document) {
+                validServerDocs.push({ ...data.document, topics_covered: loc.topics_covered?.length ? loc.topics_covered : data.document.topics_covered, server_synced: true });
+                serverIds.add(data.document.id);
+              }
+            }
+          } catch { /* try again next visit */ }
+        }
+        const existingIds = new Set(validServerDocs.map(d => d.filename));
+        const merged = [...validServerDocs.map(d => {
+          const loc = currentLocal.find(l => l.id === d.id);
+          return { ...d, server_synced: true, topics_covered: (loc?.topics_covered?.length && d.owner_id && d.text_source !== 'ocr' && !/^(Whole document|সম্পূর্ণ নোট)$/.test(loc.topics_covered[0]) ? loc.topics_covered : d.topics_covered) };
+        })];
+        for (const loc of currentLocal) {
+          if (!existingIds.has(loc.filename) && !serverIds.has(loc.id)) {
+            // Kept in this browser only (too big for the server, or its original file is gone)
+            loc.server_synced = false;
             // Browser-only document: count passages from its stored text (older versions
             // saved file size / 650 here, e.g. "86811 chunks" for a 54 MB PDF).
             try {
@@ -416,9 +442,12 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
       console.warn('Text extraction fallback:', err);
     }
 
-    const topics = (extractedContent?.topics?.length > 0)
+    // Real section headings from the browser; otherwise the server names the concepts
+    const browserTopics = (extractedContent?.chapters?.length > 0 && extractedContent?.topics?.length > 0)
       ? extractedContent.topics
-      : extractTopicsFromFilename(file.name);
+      : [];
+    let topics = browserTopics.length ? browserTopics
+      : [extractedContent?.isBangla ? 'সম্পূর্ণ নোট' : 'Whole document'];
 
     // Estimate passages the same way the server chunks (about 450 words each);
     // the server's real count replaces this if the upload reaches it.
@@ -463,11 +492,16 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
           if (extractedContent?.fullText) {
             await saveDocumentText(data.document.id, extractedContent);
           }
+          topics = browserTopics.length ? browserTopics : (data.document.topics_covered || topics);
           const mergedDoc = {
             ...newDoc,
             ...data.document,
-            topics_covered: topics // maintain authentic extracted chapters
+            topics_covered: topics,
+            server_synced: true
           };
+          // Keep the original file in this browser so it can be re-sent if the server restarts
+          saveDocumentFile(data.document.id, file);
+          if (data.ocr_started) watchOcr(data.document.id, file.name);
           const finalized = [mergedDoc, ...documents.filter(d => d.filename !== file.name && d.id !== docId)];
           setDocuments(finalized);
           saveStoredDocuments(finalized);
@@ -492,11 +526,43 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
     setTimeout(() => setUploadPct(0), 1200);
   };
 
+  /* ── a PDF with a broken text layer (e.g. legacy Bengali fonts) is re-read page by page ── */
+  const watchOcr = (docId, name) => {
+    setStatus({ type: 'info', text: `"${name}": its text layer is unreadable, so Gemini is reading the pages. This takes a few minutes; you can keep using the app.` });
+    let tries = 0;
+    const tick = async () => {
+      tries += 1;
+      try {
+        const r = await fetch(`/api/documents/${docId}/status`);
+        if (r.ok) {
+          const st = await r.json();
+          const o = st.ocr || {};
+          if (o.state === 'running') {
+            if (o.total) setStatus({ type: 'info', text: `"${name}": Gemini is reading page ${o.done} of ${o.total}…` });
+          } else if (o.state === 'done') {
+            setStatus({ type: 'success', text: `"${name}" is ready: its text was read from the page images (${st.num_chunks} chunks).` });
+            fetchDocs();
+            return;
+          } else if (o.state === 'failed') {
+            setStatus({ type: 'error', text: `"${name}": the pages could not be read. Try a clearer PDF.` });
+            return;
+          }
+        }
+      } catch { /* keep waiting */ }
+      if (tries < 120) setTimeout(tick, 8000);
+    };
+    setTimeout(tick, 5000);
+  };
+
   /* ── delete document ── */
   const confirmDelete = async () => {
     const doc = deleteTarget;
     setDeleteTarget(null);
     if (!doc) return;
+    if ('owner_id' in doc && !doc.owner_id) {
+      setStatus({ type: 'error', text: `"${doc.filename}" is a shared sample document, so it can't be deleted. Documents you upload can be.` });
+      return;
+    }
     setStatus({ type: 'info', text: `Removing ${doc.filename}…` });
 
     // Mark as deleted in localStorage so it never resurrects
@@ -507,6 +573,7 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
     setDocuments(updated);
     saveStoredDocuments(updated);
 
+    deleteDocumentFile(doc.id);
     try {
       await fetch(`/api/documents/${encodeURIComponent(doc.id)}`, { method: 'DELETE' });
     } catch { /* ignore network error */ }
@@ -986,6 +1053,11 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
                   <span>Inspect</span>
                 </button>
 
+                {'owner_id' in doc && !doc.owner_id ? (
+                  <span className="text-[10px] px-2 py-1 rounded-md text-slate-400 border border-slate-600/40" title="Shared sample: everyone can read it, nobody can delete it">
+                    Sample
+                  </span>
+                ) : (
                 <button
                   onClick={() => setDeleteTarget(doc)}
                   className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 border border-transparent hover:border-rose-500/30 transition-colors"
@@ -993,6 +1065,7 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
+                )}
 
                 <button
                   onClick={() => onStartQuizWithDoc(doc.id)}

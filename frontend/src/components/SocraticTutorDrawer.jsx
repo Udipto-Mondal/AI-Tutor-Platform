@@ -448,7 +448,7 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder={`Ask Leo about ${docTitle}...`}
-            className="flex-1 px-3.5 py-2.5 text-sm rounded-xl outline-none transition-colors border border-blue-500/30 text-white bg-[#060c1c] focus:bg-[#0c1838] focus:border-blue-400 placeholder-slate-500"
+            className="flex-1 min-w-0 px-3.5 py-2.5 text-sm rounded-xl outline-none transition-colors border border-blue-500/30 text-white bg-[#060c1c] focus:bg-[#0c1838] focus:border-blue-400 placeholder-slate-500"
             style={{
               caretColor: '#60a5fa',
             }}

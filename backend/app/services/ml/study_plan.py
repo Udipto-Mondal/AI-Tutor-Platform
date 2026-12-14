@@ -3,8 +3,9 @@ Personalized Adaptive Study Plan & Remediation Generator.
 Creates tailored 7-day learning schedules and revision flashcards for flagged weak topics.
 """
 
+import re
 import uuid
-from typing import List
+from typing import List, Optional
 from datetime import datetime, timezone
 
 from app.models.schemas import (
@@ -75,24 +76,75 @@ def generate_flashcards_for_topic(topic: str) -> List[Flashcard]:
                 difficulty="Hard"
             )
         ]
-    else:
-        return [
-            Flashcard(
-                id=f"fc_{uuid.uuid4().hex[:6]}",
-                topic=topic,
-                front_prompt=f"Key definition & theorem review for: {topic}",
-                back_solution=f"Review foundational formulas, assumptions, and edge cases for {topic}.",
-                difficulty="Medium"
-            )
-        ]
+    return []
 
-def build_personalized_study_plan(student_profile: StudentMasteryReport) -> PersonalizedStudyPlan:
-    weak_topics = student_profile.weak_topics
+
+def _first_sentences(text: str, n: int = 2) -> str:
+    sents = [x.strip() for x in re.split(r"(?<=[.!?।])\s+", re.sub(r"\s+", " ", text or "")) if len(x.split()) >= 5]
+    return " ".join(sents[:n])[:400]
+
+
+def notes_flashcards(topics: List[str], doc_ids: Optional[List[str]]) -> List[Flashcard]:
+    """Flashcards for weak topics, written from the student's own notes."""
+    from app.services.rag.vector_store import vector_store
+    from app.services.llm import generate_json, llm_available
+
+    passages = {}
+    for t in topics[:3]:
+        try:
+            found = vector_store.query(t, top_k=2, doc_ids=doc_ids) if doc_ids else []
+        except Exception:
+            found = []
+        if found:
+            passages[t] = "\n".join(c.content[:1200] for c in found)
+
+    cards: List[Flashcard] = []
+    if passages and llm_available():
+        notes = "\n\n".join(f"[{t}]\n{p}" for t, p in passages.items())
+        data = generate_json(f"""Write revision flashcards from the student's notes below: 2 cards per topic.
+Front: a short question that checks understanding. Back: a short, correct answer taken from the notes.
+Write maths in LaTeX inside $...$ and double every backslash for JSON. Use the notes' language.
+
+{notes[:9000]}
+
+Reply ONLY with a JSON array: [{{"topic": "...", "front": "...", "back": "..."}}]""", timeout=30)
+        if isinstance(data, list):
+            for item in data:
+                if isinstance(item, dict) and item.get("front") and item.get("back"):
+                    cards.append(Flashcard(id=f"fc_{uuid.uuid4().hex[:6]}", topic=str(item.get("topic") or topics[0])[:80],
+                                           front_prompt=str(item["front"])[:500], back_solution=str(item["back"])[:800],
+                                           difficulty="Medium"))
+    if not cards:
+        for t, p in passages.items():
+            back = _first_sentences(p)
+            if back:
+                cards.append(Flashcard(id=f"fc_{uuid.uuid4().hex[:6]}", topic=t,
+                                       front_prompt=f"What do your notes say about {t}?",
+                                       back_solution=back, difficulty="Medium"))
+    for t in topics:
+        if t not in passages:
+            cards.extend(generate_flashcards_for_topic(t))   # built-in cards for the sample topics
+    return cards
+
+
+def build_personalized_study_plan(student_profile: StudentMasteryReport,
+                                  doc_ids: Optional[List[str]] = None) -> PersonalizedStudyPlan:
+    weak_topics = list(student_profile.weak_topics)
     if not weak_topics:
-        # If no weak topics, recommend the lowest mastery topics
+        # No weak topics: work on the lowest-mastery ones
         sorted_topics = sorted(student_profile.topic_breakdown, key=lambda x: x.mastery_score)
-        weak_topics = [t.topic for t in sorted_topics[:2]] if sorted_topics else ["Backpropagation & Gradients"]
-        
+        weak_topics = [t.topic for t in sorted_topics[:2]]
+    if not weak_topics:
+        return PersonalizedStudyPlan(
+            plan_id=f"plan_{uuid.uuid4().hex[:8]}",
+            student_id=student_profile.student_id,
+            generated_at=datetime.now(timezone.utc),
+            weak_topics=[],
+            daily_schedule=[],
+            recommended_flashcards=[],
+            encouragement_note="Take a quiz in Quiz Studio first. Your plan is built from the topics you find hardest.",
+        )
+
     tasks = []
     day = 1
     
@@ -134,9 +186,7 @@ def build_personalized_study_plan(student_profile: StudentMasteryReport) -> Pers
             break
             
     # Compile recommended flashcards
-    flashcards = []
-    for topic in weak_topics:
-        flashcards.extend(generate_flashcards_for_topic(topic))
+    flashcards = notes_flashcards(weak_topics, doc_ids)
         
     plan = PersonalizedStudyPlan(
         plan_id=f"plan_{uuid.uuid4().hex[:8]}",

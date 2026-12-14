@@ -12,96 +12,24 @@ import {
   Award
 } from 'lucide-react';
 import MathText from './MathText';
+import { loadMastery } from '../utils/masteryCopy';
 
-const DEFAULT_FALLBACK_PLAN = {
-  plan_id: 'plan_default_01',
-  student_id: 'default_student',
-  weak_topics: ['Backpropagation & Gradients', 'Activation Functions'],
-  encouragement_note: 'You are making steady progress! Focusing 20-30 minutes daily on Backpropagation & Gradients will bring your mastery above 85%.',
-  daily_schedule: [
-    {
-      id: 'task_01',
-      day_number: 1,
-      topic: 'Backpropagation & Gradients',
-      task_type: 'concept_review',
-      title: 'Master Core Concept: Backpropagation & Gradients',
-      description: 'Read course notes on Backpropagation. Review the calculus Chain Rule and intermediate delta equations.',
-      duration_minutes: 25,
-      completed: false
-    },
-    {
-      id: 'task_02',
-      day_number: 2,
-      topic: 'Backpropagation & Gradients',
-      task_type: 'handwritten_practice',
-      title: 'Handwritten Derivation Practice: Backpropagation',
-      description: 'Write out the complete step-by-step partial derivative dL/dw_ij by hand on the canvas.',
-      duration_minutes: 20,
-      completed: false
-    },
-    {
-      id: 'task_03',
-      day_number: 3,
-      topic: 'Activation Functions',
-      task_type: 'quiz',
-      title: 'Targeted Retention Assessment: Activation Functions',
-      description: 'Take a 4-question adaptive quiz to verify your understanding of Sigmoid and ReLU derivatives.',
-      duration_minutes: 15,
-      completed: false
-    },
-    {
-      id: 'task_04',
-      day_number: 4,
-      topic: 'Convolutional Neural Networks',
-      task_type: 'concept_review',
-      title: 'Spatial Dimension Calculations: CNNs',
-      description: 'Practice calculating output spatial sizes O = ((W - K + 2P)/S) + 1 for various kernel configurations.',
-      duration_minutes: 20,
-      completed: false
-    }
-  ],
-  recommended_flashcards: [
-    {
-      id: 'fc_01',
-      topic: 'Backpropagation & Gradients',
-      front_prompt: 'What is the Chain Rule formula used to compute dL/dw_ij?',
-      back_solution: 'dL/dw_ij = (dL/dz_j) * (dz_j/dw_ij) = delta_j * a_i^(l-1)',
-      difficulty: 'Medium'
-    },
-    {
-      id: 'fc_02',
-      topic: 'Convolutional Neural Networks',
-      front_prompt: 'What is the spatial output size formula for a convolutional layer?',
-      back_solution: 'O = floor((W - K + 2P)/S) + 1, where W=input size, K=kernel, P=padding, S=stride.',
-      difficulty: 'Medium'
-    },
-    {
-      id: 'fc_03',
-      topic: 'Activation Functions',
-      front_prompt: 'Why does Sigmoid suffer from the vanishing gradient problem?',
-      back_solution: "Its derivative sigma'(z) = sigma(z)(1 - sigma(z)) has a max value of 0.25, dampening gradients in deep networks.",
-      difficulty: 'Hard'
-    }
-  ]
-};
 
 export default function StudyPlanView({ onStartQuizWithTopic, onOpenHandwritingLab }) {
-  const [studyPlan, setStudyPlan] = useState(DEFAULT_FALLBACK_PLAN);
-  const [loading, setLoading] = useState(false);
+  const [studyPlan, setStudyPlan] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [activeFlippedCards, setActiveFlippedCards] = useState({});
 
   const fetchStudyPlan = async () => {
     setLoading(true);
     try {
+      await loadMastery().catch(() => null);      // puts back Mastery the server may have lost
       const res = await fetch('/api/study-plan/default_student');
       if (res.ok) {
-        const data = await res.json();
-        if (data && data.daily_schedule && data.daily_schedule.length > 0) {
-          setStudyPlan(data);
-        }
+        setStudyPlan(await res.json());
       }
     } catch (e) {
-      console.warn('Backend connecting, using baseline study plan:', e);
+      console.warn('Study plan server not reachable:', e);
     } finally {
       setLoading(false);
     }
@@ -160,7 +88,24 @@ export default function StudyPlanView({ onStartQuizWithTopic, onOpenHandwritingL
     }));
   };
 
-  const schedule = studyPlan.daily_schedule || DEFAULT_FALLBACK_PLAN.daily_schedule;
+  if (loading && !studyPlan) {
+    return <div className="glass-panel p-8 text-center text-slate-400 text-sm">Building your study plan…</div>;
+  }
+  if (!studyPlan || !studyPlan.daily_schedule?.length) {
+    return (
+      <div className="glass-panel p-8 sm:p-10 text-center space-y-4 border-blue-500/25">
+        <h1 className="text-xl sm:text-2xl font-extrabold text-white">Your study plan starts with a quiz</h1>
+        <p className="text-slate-400 text-sm max-w-md mx-auto">
+          {studyPlan?.encouragement_note || 'Take a quiz in Quiz Studio first. Your plan and flashcards are built from the topics you find hardest, using your own notes.'}
+        </p>
+        <button onClick={() => onStartQuizWithTopic && onStartQuizWithTopic()} className="btn-primary text-sm py-2 px-4">
+          Take a quiz
+        </button>
+      </div>
+    );
+  }
+
+  const schedule = studyPlan.daily_schedule;
   const completedTasks = schedule.filter(t => t.completed).length;
   const totalTasks = schedule.length;
   const progressPct = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
@@ -278,7 +223,7 @@ export default function StudyPlanView({ onStartQuizWithTopic, onOpenHandwritingL
           </div>
 
           <div className="space-y-4">
-            {(studyPlan.recommended_flashcards || DEFAULT_FALLBACK_PLAN.recommended_flashcards).map((fc) => {
+            {(studyPlan.recommended_flashcards || []).map((fc) => {
               const isFlipped = !!activeFlippedCards[fc.id];
               return (
                 <div

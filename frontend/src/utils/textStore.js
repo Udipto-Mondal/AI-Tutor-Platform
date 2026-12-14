@@ -123,3 +123,54 @@ function getPreviewFromStorage(docId) {
   }
   return null;
 }
+
+/* ── Original files, so a document the server lost can be sent again ── */
+const FILE_DB = 'AITutorFileDB';
+const FILE_STORE = 'files';
+
+function openFileDB() {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !window.indexedDB) return reject(new Error('IndexedDB not supported'));
+    const request = indexedDB.open(FILE_DB, 1);
+    request.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      if (!db.objectStoreNames.contains(FILE_STORE)) db.createObjectStore(FILE_STORE, { keyPath: 'id' });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export async function saveDocumentFile(docId, file) {
+  try {
+    const db = await openFileDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(FILE_STORE, 'readwrite');
+      tx.objectStore(FILE_STORE).put({ id: docId, name: file.name, type: file.type, blob: file, savedAt: Date.now() });
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => resolve(false);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function getDocumentFile(docId) {
+  try {
+    const db = await openFileDB();
+    return await new Promise((resolve) => {
+      const req = db.transaction(FILE_STORE, 'readonly').objectStore(FILE_STORE).get(docId);
+      req.onsuccess = () => resolve(req.result ? new File([req.result.blob], req.result.name, { type: req.result.type }) : null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function deleteDocumentFile(docId) {
+  try {
+    const db = await openFileDB();
+    db.transaction(FILE_STORE, 'readwrite').objectStore(FILE_STORE).delete(docId);
+  } catch { /* ignore */ }
+}
