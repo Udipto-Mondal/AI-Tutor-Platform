@@ -94,7 +94,7 @@ def transcribe_pdf(path: Path, max_pages: int = 80, on_page=None, pause: float =
 def ocr_document(doc_id: str, path: Path, reason: str = "") -> bool:
     """Transcribe a stored PDF and replace its chunks and topics. Returns True on success."""
     from app.db.storage import storage
-    from app.services.rag.ingestion import chunk_text, extract_topics_from_text
+    from app.services.rag.ingestion import chunk_text, extract_topics_from_text, _concept_topics
     from app.services.rag.vector_store import vector_store
 
     doc = storage.get_document(doc_id)
@@ -121,7 +121,7 @@ def ocr_document(doc_id: str, path: Path, reason: str = "") -> bool:
         return False
     vector_store.remove_chunks(doc_id)
     storage.replace_chunks(doc_id, chunks)
-    doc.topics_covered = extract_topics_from_text(text)
+    doc.topics_covered = _concept_topics(text) or extract_topics_from_text(text)
     doc.text_source = "ocr"
     storage.save_document(doc, [])
     vector_store.add_chunks(chunks)

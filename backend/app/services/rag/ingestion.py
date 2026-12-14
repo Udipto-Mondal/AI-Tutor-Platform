@@ -133,14 +133,17 @@ def _concept_topics(text: str) -> List[str]:
     try:
         from app.services.llm import generate_json, llm_available
         if llm_available():
-            data = generate_json(f"""List the 3 to 6 main concepts these study notes teach, as short topic names
+            data = generate_json(f"""List the 3 to 6 main topics of this text as short topic names: the concepts it teaches,
+or for a story or novel its main characters, themes and events (never a sentence copied from the text). Topic names
 (2 to 5 words each, sentence case like "Ohm's law" or "Series circuits", in the notes' own language), in the order they appear.
 Reply ONLY with a JSON array of strings.
 
 Notes:
 {sample}""", timeout=20)
             if isinstance(data, list):
-                names = [str(x).strip(" .,:;-") for x in data if isinstance(x, str) and 2 < len(x.strip()) < 45]
+                names = [re.sub(r"\s+", " ", str(x)).strip(" .,:;-") for x in data if isinstance(x, str)]
+                names = [n for n in names if 2 < len(n) < 45
+                         and n.lower() not in {"সূচিপত্র", "contents", "table of contents", "index", "preface", "ভূমিকা"}]
                 if names:
                     return names[:6]
     except Exception as e:

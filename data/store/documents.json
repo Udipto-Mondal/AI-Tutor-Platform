@@ -16,7 +16,9 @@
       "Revenue & Distribution Strategy",
       "Deployment Strategy",
       "Team Member Section"
-    ]
+    ],
+    "owner_id": null,
+    "text_source": null
   },
   "doc_f5c7f637": {
     "id": "doc_f5c7f637",
@@ -25,11 +27,14 @@
     "file_type": "pdf",
     "size_bytes": 4052690,
     "uploaded_at": "2026-09-09T04:56:49.130277Z",
-    "num_chunks": 57,
+    "num_chunks": 52,
     "topics_covered": [
-      "Introduction & Overview",
-      "Core Themes & Context",
-      "Key Discussion & Analysis"
-    ]
+      "\u09ae\u09bf\u09b8\u09bf\u09b0 \u0986\u09b2\u09bf\u09b0 \u09b8\u09be\u09a5\u09c7 \u09ae\u09c1\u09a8\u09bf\u09b0\u09c7\u09b0 \u09a6\u09c7\u0996\u09be",
+      "\u09ae\u09c1\u09a8\u09bf\u09b0\u09c7\u09b0 \u0985\u09a6\u09cd\u09ad\u09c1\u09a4 \u0986\u099a\u09b0\u09a3 \u0993 \u09aa\u09b0\u09bf\u099a\u09df",
+      "\u09ae\u09c1\u09a8\u09bf\u09b0\u09c7\u09b0 \u09ac\u09bf\u09aa\u09a6 \u0993 \u09a6\u09cd\u09ac\u09bf\u09a7\u09be",
+      "\u09b8\u09bf\u0997\u09be\u09b0\u09c7\u099f \u0989\u09aa\u09b9\u09be\u09b0 \u0993 \u0997\u09cb\u09aa\u09a8 \u0995\u09a5\u09be"
+    ],
+    "owner_id": null,
+    "text_source": "ocr"
   }
 }
