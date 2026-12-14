@@ -9,7 +9,7 @@ from typing import List, Optional
 from app.models.schemas import SocraticTutorRequest, SocraticTutorResponse
 from app.services.rag.vector_store import vector_store
 from app.core.config import settings
-from app.services.llm import generate_json, llm_available
+from app.services.llm import generate_text, llm_available
 
 def _resolve_doc_ids(request: SocraticTutorRequest) -> Optional[List[str]]:
     """Use the doc ids the UI sent; otherwise match the topic against document filenames."""
@@ -50,7 +50,22 @@ Recent conversation:
 Student: "{request.message}"
 
 Reply ONLY with JSON: {{"reply": "...", "hint": "...", "follow_up_question": "..."}}"""
-        data = generate_json(prompt, timeout=40)
+        raw = generate_text(prompt, timeout=40)
+        data = None
+        if raw:
+            import json as _json
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
+            try:
+                data = _json.loads(cleaned)
+            except Exception:
+                m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+                try:
+                    data = _json.loads(m.group(0)) if m else None
+                except Exception:
+                    data = None
+            if not isinstance(data, dict):
+                # Gemini answered but not in JSON: still show its answer instead of the template
+                data = {"reply": cleaned}
         if isinstance(data, dict) and data.get("reply"):
             return SocraticTutorResponse(
                 reply=str(data["reply"]),
