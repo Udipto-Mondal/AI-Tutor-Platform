@@ -7,9 +7,7 @@ import {
   ChevronDown,
   Loader2,
   Bot,
-  Sparkles,
-  KeyRound,
-  Check
+  Sparkles
 } from 'lucide-react';
 import { getStoredDocuments } from '../utils/documentStorage';
 import { getDocumentText } from '../utils/textStore';
@@ -52,85 +50,6 @@ function isGreetingMessage(str) {
   );
 }
 
-async function callGeminiTutor(apiKey, userMsg, history, docContext, docTitle) {
-  const recentHistoryText = history
-    .slice(-5)
-    .map((m) => `${m.role === 'user' ? 'Student' : 'Leo'}: ${m.content}`)
-    .join('\n');
-
-  const prompt = `You are 'Leo', a world-class, encouraging Socratic AI Tutor on the AI Tutor Platform.
-Your goal is to guide the student to understand concepts on their own through guided inquiry, step-by-step reasoning, and progressive hints, rather than just giving away the answer.
-
-Grounding Context from Student's Uploaded Notes ("${docTitle}"):
-${(docContext || '').slice(0, 4500) || 'General academic concepts.'}
-
-Recent Conversation:
-${recentHistoryText}
-
-Student's Question:
-"${userMsg}"
-
-Instructions:
-1. If the student speaks Bengali, reply in natural, fluent Bengali. If English, reply in English.
-2. Ground your explanations in their uploaded document ("${docTitle}") whenever possible.
-3. Offer warm, encouraging Socratic guidance.
-4. Provide 2 distinct, progressive hints.
-5. Provide a thoughtful follow-up question.
-
-Return ONLY a valid JSON object matching this schema (no markdown fences):
-{
-  "reply": "Conversational Socratic guidance",
-  "hints": ["Hint 1", "Hint 2"],
-  "citations": ["${docTitle}"],
-  "follow_up": "Reflective follow-up question"
-}`;
-
-  const models = ['gemini-3.5-flash-lite'];
-  let lastError = null;
-
-  for (const model of models) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }]
-        })
-      });
-
-      if (res.ok) {
-        const data = await res.json();
-        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const cleanJson = rawText.replace(/```json\s*|```/g, '').trim();
-        try {
-          const parsed = JSON.parse(cleanJson);
-          if (parsed.reply) {
-            return {
-              reply: parsed.reply,
-              hints_provided: parsed.hints || [],
-              citations: parsed.citations || [docTitle],
-              follow_up_question: parsed.follow_up || null
-            };
-          }
-        } catch {
-          if (rawText.trim()) {
-            return {
-              reply: rawText.trim(),
-              hints_provided: ["Focus on the key relationships stated in your study notes."],
-              citations: [docTitle],
-              follow_up_question: "How would you express this concept in your own words?"
-            };
-          }
-        }
-      }
-    } catch (err) {
-      lastError = err;
-    }
-  }
-  throw lastError || new Error('Gemini API call failed');
-}
-
 function generateLocalSocraticReply(userMsg, docContext, docTitle) {
   const isBangla = /[\u0980-\u09FF]/.test(userMsg);
   let matchedExcerpt = '';
@@ -168,27 +87,15 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
   const [messages, setMessages] = useState([INITIAL_MSG]);
   const [input, setInput]       = useState('');
   const [loading, setLoading]   = useState(false);
-  const [apiKeyInput, setApiKeyInput] = useState('');
-  const [showKeyConfig, setShowKeyConfig] = useState(false);
-  const [keySaved, setKeySaved] = useState(false);
 
   const bottomRef = useRef(null);
   const inputRef  = useRef(null);
 
-  // Active Gemini API key (loaded from .env via Vite or user-entered in drawer)
-  // Gemini now runs on the backend (server secret). Never bake a key into the public JS bundle.
-  const envKey = '';
-  const activeKey = (localStorage.getItem('gemini_api_key') || envKey || '').trim();
-
+  // All AI calls go through the backend, which holds the Gemini key as a Render secret.
+  // Remove any key an earlier version of this panel saved in the browser.
   useEffect(() => {
-    if (!localStorage.getItem('gemini_api_key') && envKey) {
-      try {
-        localStorage.setItem('gemini_api_key', envKey);
-      } catch {
-        // ignore
-      }
-    }
-  }, [envKey]);
+    try { localStorage.removeItem('gemini_api_key'); } catch { /* ignore */ }
+  }, []);
 
   /* Dynamic quick prompts based on the student's actual active document */
   const docs = getStoredDocuments();
@@ -236,17 +143,7 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
     if (isOpen) setTimeout(() => inputRef.current?.focus(), 100);
   }, [isOpen]);
 
-  const handleSaveCustomKey = (e) => {
-    e.preventDefault();
-    if (apiKeyInput.trim()) {
-      localStorage.setItem('gemini_api_key', apiKeyInput.trim());
-      setKeySaved(true);
-      setTimeout(() => {
-        setKeySaved(false);
-        setShowKeyConfig(false);
-      }, 1500);
-    }
-  };
+
 
   const send = async (text = input) => {
     const msg = text.trim();
@@ -284,27 +181,6 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
         docContext = rec?.fullText || '';
       } catch {
         // ignore
-      }
-    }
-
-    // 1. If Gemini API key is available, call Gemini 3.6 Flash directly from browser
-    if (activeKey && activeKey.length > 10) {
-      try {
-        const geminiData = await callGeminiTutor(activeKey, msg, messages, docContext, docTitle);
-        setMessages((p) => [
-          ...p,
-          {
-            role: 'assistant',
-            content: geminiData.reply,
-            hints: geminiData.hints_provided || [],
-            citations: geminiData.citations || [docTitle],
-            follow_up: geminiData.follow_up_question,
-          },
-        ]);
-        setLoading(false);
-        return;
-      } catch (err) {
-        console.warn('Direct Gemini tutor call fallback:', err);
       }
     }
 
@@ -387,7 +263,7 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
               <p className="text-sm font-semibold text-white leading-tight">Leo — AI Tutor</p>
               <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-950/80 text-blue-300 border border-blue-500/30 font-mono font-semibold flex items-center gap-1">
                 <Sparkles className="h-2.5 w-2.5 text-cyan-300" />
-                <span>{activeKey ? 'Gemini Flash' : 'Socratic AI'}</span>
+                <span>Gemini</span>
               </span>
             </div>
             <p className="text-[11px] text-slate-400 truncate max-w-[210px]" title={docTitle}>
@@ -398,14 +274,6 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
 
         <div className="flex items-center gap-1">
           <button
-            onClick={() => setShowKeyConfig(!showKeyConfig)}
-            className="p-1.5 rounded-lg transition-colors text-slate-400 hover:text-white hover:bg-blue-950/50"
-            title="Gemini API Key configuration"
-            aria-label="Gemini API Key"
-          >
-            <KeyRound className="h-4 w-4" />
-          </button>
-          <button
             onClick={onClose}
             className="p-1.5 rounded-lg transition-colors text-slate-400 hover:text-white hover:bg-blue-950/50"
             aria-label="Close tutor"
@@ -414,39 +282,6 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
           </button>
         </div>
       </div>
-
-      {/* ── Optional Gemini Key Configuration Panel ── */}
-      {showKeyConfig && (
-        <form
-          onSubmit={handleSaveCustomKey}
-          className="p-3 bg-[#070e22] border-b border-blue-500/20 text-xs space-y-2 shrink-0 relative z-10 animate-in fade-in duration-200"
-        >
-          <div className="flex items-center justify-between">
-            <span className="font-semibold text-slate-300 flex items-center gap-1.5">
-              <KeyRound className="h-3.5 w-3.5 text-blue-400" />
-              <span>Google Gemini API Key</span>
-            </span>
-            <span className="text-[10px] text-emerald-400 font-mono">
-              {activeKey ? '● Connected' : '○ Not Configured'}
-            </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <input
-              type="password"
-              placeholder={activeKey ? '••••••••••••••••••••' : 'Enter Gemini API key...'}
-              value={apiKeyInput}
-              onChange={(e) => setApiKeyInput(e.target.value)}
-              className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#0c1838] border border-blue-500/30 text-white placeholder-slate-500 outline-none text-xs"
-            />
-            <button
-              type="submit"
-              className="btn-primary text-xs py-1.5 px-3 whitespace-nowrap flex items-center gap-1"
-            >
-              {keySaved ? <Check className="h-3.5 w-3.5 text-emerald-300" /> : 'Save'}
-            </button>
-          </div>
-        </form>
-      )}
 
       {/* ── Quick Prompts (Fixed bar, horizontal scroll, no overlap) ── */}
       <div
