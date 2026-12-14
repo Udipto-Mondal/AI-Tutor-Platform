@@ -186,3 +186,12 @@ def test_grading_works_after_server_lost_the_quiz():
         })
     assert r.status_code == 200, r.text
     assert r.json()["question_results"][0]["score"] >= 0.65
+
+
+def test_tutor_reply_never_shows_raw_json():
+    from app.services.agent.socratic_tutor import _parse_tutor_reply
+    ok = _parse_tutor_reply('```json\n{"reply": "Line one\nline two", "hint": "h"}\n```')
+    assert ok["reply"].startswith("Line one") and ok["hint"] == "h"
+    cut = _parse_tutor_reply('{"reply": "AegisDID reframes identity \\"trust\\".", "hint": "Think about where the sens')
+    assert cut["reply"] == 'AegisDID reframes identity "trust".'
+    assert _parse_tutor_reply("Plain answer.")["reply"] == "Plain answer."

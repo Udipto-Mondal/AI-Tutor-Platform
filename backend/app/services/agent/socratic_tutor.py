@@ -62,21 +62,7 @@ Student: "{request.message}"
 
 Reply ONLY with JSON: {{"reply": "...", "hint": "...", "follow_up_question": "..."}}"""
         raw = generate_text(prompt, timeout=40)
-        data = None
-        if raw:
-            import json as _json
-            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
-            try:
-                data = _json.loads(cleaned)
-            except Exception:
-                m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
-                try:
-                    data = _json.loads(m.group(0)) if m else None
-                except Exception:
-                    data = None
-            if not isinstance(data, dict):
-                # Gemini answered but not in JSON: still show its answer instead of the template
-                data = {"reply": cleaned}
+        data = _parse_tutor_reply(raw) if raw else None
         if isinstance(data, dict) and data.get("reply"):
             return SocraticTutorResponse(
                 reply=str(data["reply"]),
@@ -152,3 +138,37 @@ Reply ONLY with JSON: {{"reply": "...", "hint": "...", "follow_up_question": "..
         citations=citations,
         follow_up_question=follow_up
     )
+
+
+def _parse_tutor_reply(raw: str) -> dict:
+    """Read Gemini's {"reply", "hint", "follow_up_question"} answer.
+
+    Gemini sometimes puts raw line breaks inside the strings or cuts the JSON
+    short; showing that text as-is put '{"reply": ...' in the chat. Parse
+    leniently, then pull the fields out one by one, and only fall back to the
+    plain text when it isn't JSON at all."""
+    import json as _json
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
+    m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+    for candidate in (cleaned, m.group(0) if m else None):
+        if not candidate:
+            continue
+        try:
+            data = _json.loads(candidate, strict=False)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    fields = {}
+    for key in ("reply", "hint", "follow_up_question"):
+        fm = re.search(r'"%s"\s*:\s*"((?:[^"\\]|\\.)*)' % key, cleaned, flags=re.DOTALL)
+        if fm:
+            try:
+                fields[key] = _json.loads('"' + fm.group(1).replace("\n", "\\n") + '"', strict=False)
+            except Exception:
+                fields[key] = fm.group(1).replace('\\"', '"').replace("\\n", "\n")
+    if fields.get("reply"):
+        return fields
+    if cleaned.lstrip().startswith("{"):
+        return {}
+    return {"reply": cleaned}
