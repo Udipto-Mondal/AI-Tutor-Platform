@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 from typing import List
 from fastapi import APIRouter, UploadFile, File, HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from app.models.schemas import DocumentInfo, DocumentChunk, IngestionResponse
 from app.services.rag.ingestion import ingest_document
@@ -51,7 +52,8 @@ async def upload_document(file: UploadFile = File(...)):
             dest_path.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
-        doc_info, chunks = ingest_document(dest_path, filename=safe_name)
+        # PDF parsing can take seconds: run it off the event loop so /health keeps answering
+        doc_info, chunks = await run_in_threadpool(ingest_document, dest_path, filename=safe_name)
         
         # If this filename was previously marked as deleted, restore it now that user uploaded it
         storage.unmark_filename_deleted(safe_name)

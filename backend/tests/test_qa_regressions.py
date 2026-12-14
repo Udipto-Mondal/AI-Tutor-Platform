@@ -172,3 +172,17 @@ def test_tutor_uses_browser_passages_and_never_other_documents():
         context_chunks=["The Calvin cycle takes place in the stroma of the chloroplast."]))
     assert res.citations and all("Cracking the Coding Interview.pdf" in c for c in res.citations)
     assert "Humanitarian" not in res.reply
+
+
+def test_grading_works_after_server_lost_the_quiz():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    q = _hw_question().model_copy(update={"id": "q_lost_1", "question_type": QuestionType.SHORT_ANSWER})
+    with TestClient(app) as client:
+        r = client.post("/api/grading/submit", json={
+            "quiz_id": "quiz_wiped_by_restart", "student_id": "qa_tester",
+            "answers": [{"question_id": "q_lost_1", "text_answer": "It happens in the stroma and uses ATP and NADPH to make glucose from carbon dioxide."}],
+            "questions": [q.model_dump(mode="json")],
+        })
+    assert r.status_code == 200, r.text
+    assert r.json()["question_results"][0]["score"] >= 0.65

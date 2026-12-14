@@ -12,7 +12,9 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/quiz", tags=["Quiz Generation Agent"])
 
 @router.post("/generate", response_model=Quiz)
-async def generate_quiz(request: QuizGenerationRequest):
+# Plain def (not async): FastAPI runs it in a worker thread, so a slow Gemini call
+# cannot freeze the server and fail the host's health check.
+def generate_quiz(request: QuizGenerationRequest):
     """Generate an adaptive multi-format quiz grounded in indexed study notes."""
     try:
         quiz = create_quiz(request)
@@ -24,7 +26,7 @@ async def generate_quiz(request: QuizGenerationRequest):
         raise HTTPException(status_code=500, detail=f"Failed to generate quiz: {str(e)}")
 
 @router.get("/generate", response_model=Quiz)
-async def generate_quiz_get(
+def generate_quiz_get(
     num_questions: int = Query(default=5, ge=1, le=30),
     difficulty: str = "medium",
     include_handwritten: bool = True,

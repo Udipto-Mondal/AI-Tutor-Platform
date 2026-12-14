@@ -47,6 +47,23 @@ function cleanTopicString(str) {
   return clean || 'Core Concepts';
 }
 
+/* The free backend sleeps when idle and can restart; retry briefly on network errors and 5xx. */
+async function fetchWithRetry(url, options, tries = 3, delayMs = 5000) {
+  let last = null;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await fetch(url, options);
+      if (res.status < 500) return res;
+      last = res;
+    } catch (err) {
+      last = err;
+    }
+    if (i < tries - 1) await new Promise((r) => setTimeout(r, delayMs));
+  }
+  if (last instanceof Response) return last;
+  throw last || new Error('Request failed');
+}
+
 export default function QuizStudio({ 
   documents = [], 
   selectedDocId, 
@@ -241,7 +258,7 @@ export default function QuizStudio({
     try {
       // 1. Backend generation (Gemini on the server). It gets the text too, in case the
       //    server doesn't hold this document (file too big, or wiped by a server restart).
-      const res = await fetch('/api/quiz/generate', {
+      const res = await fetchWithRetry('/api/quiz/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -340,10 +357,11 @@ export default function QuizStudio({
     };
 
     try {
-      const res = await fetch('/api/grading/submit', {
+      const res = await fetchWithRetry('/api/grading/submit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(submissionPayload)
+        // Include the questions so grading works even if the server restarted and lost the quiz
+        body: JSON.stringify({ ...submissionPayload, questions: quiz.questions })
       });
 
       if (res.ok) {
@@ -353,149 +371,11 @@ export default function QuizStudio({
         return;
       }
     } catch {
-      /* fallback strict grading */
+      /* handled below */
     }
 
-    // Client strict evaluation fallback
-    let totalScore = 0;
-    const maxScore = quiz.questions.length;
-
-    const questionResults = quiz.questions.map((q) => {
-      const userAns = answers[q.id] || {};
-      let isCorrect = false;
-      let score = 0.0;
-      let feedback = '';
-      let remedialTip = '';
-      const isBangla = /[\u0980-\u09FF]/.test(q.topic || q.question_text || '');
-
-      if (q.question_type === 'mcq') {
-        if (!userAns.selected_option) {
-          isCorrect = false;
-          score = 0.0;
-          feedback = isBangla
-            ? 'কোনো অপশন নির্বাচন করা হয়নি।'
-            : 'No option was selected.';
-        } else if (userAns.selected_option === q.correct_option) {
-          isCorrect = true;
-          score = 1.0;
-          feedback = isBangla
-            ? 'সঠিক উত্তর! মূল তত্ত্ব ও প্রমাণ সঠিকভাবে চিহ্নিত করেছেন।'
-            : 'Correct! Accurate conceptual understanding.';
-        } else {
-          isCorrect = false;
-          score = 0.0;
-          feedback = isBangla
-            ? `ভুল উত্তর। আপনার পছন্দ: [${userAns.selected_option}], কিন্তু সঠিক উত্তর: [${q.correct_option}]। ${q.explanation || ''}`
-            : `Incorrect choice. You selected [${userAns.selected_option}], but the correct answer is [${q.correct_option}]. ${q.explanation || ''}`;
-        }
-      } else if (q.question_type === 'short_answer') {
-        const text = (userAns.text_answer || '').trim();
-        const wordCount = text ? text.split(/\s+/).length : 0;
-
-        if (wordCount < 5) {
-          isCorrect = false;
-          score = 0.0;
-          feedback = isBangla
-            ? 'উত্তর অত্যন্ত সংক্ষিপ্ত বা ফাঁকা ছিল। কমপক্ষে ২-৩ বাক্যে মূল কারণ ও বিশ্লেষণ লিখুন।'
-            : 'Response is too brief or empty. Provide a substantive explanation with supporting logic.';
-        } else {
-          // Extract keywords from expected answer & explanation
-          const targetTerms = (q.expected_answer + ' ' + (q.explanation || ''))
-            .toLowerCase()
-            .replace(/[^\w\s\u0980-\u09FF]/g, ' ')
-            .split(/\s+/)
-            .filter(w => w.length >= 4);
-
-          const studentTerms = new Set(
-            text.toLowerCase().replace(/[^\w\s\u0980-\u09FF]/g, ' ').split(/\s+/)
-          );
-
-          const matched = targetTerms.filter(t => studentTerms.has(t));
-          const coverage = targetTerms.length > 0 ? (matched.length / Math.min(6, targetTerms.length)) : 0.5;
-
-          if (coverage >= 0.35 && wordCount >= 18) {
-            isCorrect = true;
-            score = 1.0;
-            feedback = isBangla
-              ? 'চমৎকার উত্তর! মূল যুক্তি ও প্রয়োজনীয় শর্তাবলী সঠিকভাবে ব্যাখ্যা করেছেন।'
-              : 'Excellent response! Core reasoning and mechanics are clearly established.';
-          } else if (coverage >= 0.15 || wordCount >= 10) {
-            isCorrect = true;
-            score = 0.60;
-            feedback = isBangla
-              ? `আংশিক সঠিক। ধারণাটি কিছুটা তুলে ধরেছেন তবে গভীরতা প্রয়োজন। প্রত্যাশিত: ${q.expected_answer}`
-              : `Partially correct. Captured the surface idea, but missed key technical details. Expected: ${q.expected_answer}`;
-          } else {
-            isCorrect = false;
-            score = 0.20;
-            feedback = isBangla
-              ? `উত্তরটি বিষয়বস্তুর সাথে সামঞ্জস্যপূর্ণ নয়। প্রত্যাশিত উত্তর: ${q.expected_answer}`
-              : `The explanation does not align with the core concept. Expected: ${q.expected_answer}`;
-          }
-        }
-      } else if (q.question_type === 'handwritten_derivation') {
-        const hasImg = Boolean(userAns.handwritten_image_base64 && userAns.handwritten_image_base64.length > 3000);
-        const hasNotes = Boolean(userAns.text_answer && userAns.text_answer.trim().split(/\s+/).length >= 10);
-
-        if (!hasImg && !hasNotes) {
-          isCorrect = false;
-          score = 0.0;
-          feedback = isBangla
-            ? 'কোনো হাতে লেখা প্রমাণ বা নোট প্রদান করা হয়নি। সমাধান ক্যানভাসে চিত্র বা ধাপগুলো লিখুন।'
-            : 'No handwritten work or solution notes were submitted.';
-        } else if (hasImg && hasNotes) {
-          isCorrect = true;
-          score = 1.0;
-          feedback = isBangla
-            ? 'অসাধারণ! ক্যানভাসে অঙ্কিত সমীকরণ ও টেক্সট নোট দুটোই পূর্ণাঙ্গ সমাধানের স্বাক্ষর বহন করে।'
-            : 'Outstanding! Both handwritten derivations and explanatory notes demonstrate comprehensive mastery.';
-        } else if (hasImg) {
-          isCorrect = true;
-          score = 0.85;
-          feedback = isBangla
-            ? 'হাতে লেখা সমাধান গৃহীত হয়েছে। রুব্রিক অনুযায়ী প্রধান ধাপসমূহ যাচাই করা হয়েছে।'
-            : 'Handwritten solution accepted and evaluated against the step-by-step proof rubric.';
-        } else {
-          isCorrect = true;
-          score = 0.65;
-          feedback = isBangla
-            ? 'টেক্সট নোট গৃহীত হয়েছে, তবে গাণিতিক বা অ্যালগরিদমিক প্রমাণের জন্য ক্যানভাস ব্যবহার বাঞ্ছনীয়।'
-            : 'Text notes received. For maximum derivation credit, write out the explicit equations on the canvas.';
-        }
-      }
-
-      totalScore += score;
-      remedialTip = isBangla
-        ? `"${q.topic}" অংশের মূল ধারণাগুলো পুনরায় দেখে নিন।`
-        : `Review the foundational rules and definitions for ${q.topic}.`;
-
-      return {
-        question_id: q.id,
-        topic: q.topic,
-        question_type: q.question_type,
-        is_correct: isCorrect,
-        score: score,
-        feedback: feedback,
-        remedial_tip: remedialTip
-      };
-    });
-
-    const percentage = Math.round((totalScore / maxScore) * 100);
-    const isBanglaDoc = Boolean(docTextRecord?.isBangla);
-
-    setGradingReport({
-      quiz_id: quiz.id,
-      overall_score: Math.round(totalScore * 10) / 10,
-      max_score: maxScore,
-      percentage: percentage,
-      total_time_seconds: (quiz.time_limit_minutes * 60) - timeRemaining,
-      summary_feedback: percentage >= 70 
-        ? (isBanglaDoc ? 'অভিনন্দন! আপনি এই বিষয়ে চমৎকার দখল প্রদর্শন করেছেন।' : 'Great job! You demonstrated strong mastery of this material.') 
-        : (isBanglaDoc ? 'ভালো চেষ্টা! চিহ্নিত দুর্বল বিষয়গুলো পুনরায় দেখে নিন।' : 'Needs review! Study the flagged concepts to build stronger conceptual grounding.'),
-      weak_topics_flagged: percentage < 70 ? [selectedTopic] : [],
-      question_results: questionResults
-    });
-
+    // Never show a made-up score: tell the student grading did not happen.
+    setToastMsg('The grading server is not responding right now. Your answers are kept; please press Submit again in a minute.');
     setSubmitting(false);
   };
 

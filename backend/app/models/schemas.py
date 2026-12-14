@@ -92,6 +92,9 @@ class QuizSubmissionRequest(BaseModel):
     quiz_id: str = Field(..., min_length=1, max_length=128)
     student_id: str = Field(default="default_student", min_length=1, max_length=128)
     answers: List[UserQuestionAnswer] = Field(..., min_length=1)
+    # The quiz itself, sent by the browser so grading still works after a server restart
+    # (the free host wipes stored quizzes) or for a quiz the browser generated offline.
+    questions: Optional[List[Dict[str, Any]]] = Field(default=None, max_length=30)  # validated one by one
 
 class QuestionGradeResult(BaseModel):
     question_id: str

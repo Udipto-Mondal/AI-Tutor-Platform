@@ -27,12 +27,23 @@ class DirectHandwrittenGradeRequest(BaseModel):
     fallback_text: Optional[str] = Field(default=None, max_length=4000)
 
 @router.post("/submit", response_model=QuizGradeReport)
-async def submit_and_grade_quiz(submission: QuizSubmissionRequest):
+def submit_and_grade_quiz(submission: QuizSubmissionRequest):
     quiz = storage.get_quiz(submission.quiz_id)
     if not quiz:
         storage._seed_default_quiz_if_needed()
         quiz = storage.get_quiz(submission.quiz_id)
         
+    if not quiz and submission.questions:
+        from app.models.schemas import Quiz, QuizQuestion
+        parsed = []
+        for raw in submission.questions:
+            try:
+                parsed.append(QuizQuestion(**{"explanation": "", "expected_answer": "", "difficulty": "medium", **raw}))
+            except Exception as e:
+                logger.warning("Skipping unparseable question from browser: %s", e)
+        if parsed:
+            quiz = Quiz(id=submission.quiz_id, title="Quiz", created_at=datetime.now(timezone.utc),
+                        doc_ids=[], topics=list({q.topic for q in parsed}), questions=parsed)
     if not quiz:
         raise HTTPException(status_code=404, detail=f"Quiz {submission.quiz_id} not found")
         
@@ -102,7 +113,7 @@ async def submit_and_grade_quiz(submission: QuizSubmissionRequest):
     return report
 
 @router.post("/grade-handwritten-direct", response_model=QuestionGradeResult)
-async def grade_handwritten_direct(req: DirectHandwrittenGradeRequest):
+def grade_handwritten_direct(req: DirectHandwrittenGradeRequest):
     """Direct testing endpoint for handwriting canvas / photo upload."""
     from app.models.schemas import QuizQuestion, RubricItem, DifficultyLevel
     dummy_q = QuizQuestion(
