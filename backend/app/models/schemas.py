@@ -75,6 +75,10 @@ class QuizGenerationRequest(BaseModel):
     num_questions: int = Field(default=5, ge=1, le=30, description="Number of questions to generate (1-30)")
     difficulty: DifficultyLevel = DifficultyLevel.MEDIUM
     include_handwritten: bool = True
+    # Text of a document that only lives in the browser (too big for the server, or uploaded
+    # before a server restart wiped its disk). Used when doc_ids are unknown to the server.
+    context_text: Optional[str] = Field(default=None, max_length=60000)
+    doc_name: Optional[str] = Field(default=None, max_length=256)
 
 # --- Submission & Grading Models ---
 class UserQuestionAnswer(BaseModel):
@@ -172,6 +176,7 @@ class SocraticTutorRequest(BaseModel):
     current_topic: Optional[str] = Field(default=None, max_length=256)
     context_chunks: Optional[List[str]] = None
     doc_ids: Optional[List[str]] = None  # restrict retrieval to these documents (the one open in the UI)
+    doc_name: Optional[str] = Field(default=None, max_length=256)
     chat_history: List[ChatMessage] = []
 
 class SocraticTutorResponse(BaseModel):

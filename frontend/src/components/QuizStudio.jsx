@@ -225,8 +225,22 @@ export default function QuizStudio({
     setTimeRemaining(initialSeconds);
     setTimerKey((k) => k + 1);
 
+    // Text of the chosen chapter (or whole document) from this browser
+    let targetContext = '';
+    const rec = explicitTextRecord || docTextRecord;
+
+    if (rec) {
+      if (rec.chapters && rec.chapters.length > 0) {
+        const matchedChapter = rec.chapters.find(c => cleanTopicString(c.title) === topic);
+        targetContext = matchedChapter ? matchedChapter.text : rec.fullText;
+      } else {
+        targetContext = rec.fullText || '';
+      }
+    }
+
     try {
-      // 1. Try backend generation if running
+      // 1. Backend generation (Gemini on the server). It gets the text too, in case the
+      //    server doesn't hold this document (file too big, or wiped by a server restart).
       const res = await fetch('/api/quiz/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -235,7 +249,9 @@ export default function QuizStudio({
           topics: topic ? [topic] : null,
           num_questions: count,
           difficulty: diff,
-          include_handwritten: true
+          include_handwritten: true,
+          context_text: targetContext ? targetContext.slice(0, 60000) : null,
+          doc_name: activeDoc ? activeDoc.filename : null
         })
       });
 
@@ -255,18 +271,7 @@ export default function QuizStudio({
       /* Fallback to smart client generator */
     }
 
-    // 2. Client-side authentic generation from extracted text
-    let targetContext = '';
-    const rec = explicitTextRecord || docTextRecord;
-
-    if (rec) {
-      if (rec.chapters && rec.chapters.length > 0) {
-        const matchedChapter = rec.chapters.find(c => cleanTopicString(c.title) === topic);
-        targetContext = matchedChapter ? matchedChapter.text : rec.fullText;
-      } else {
-        targetContext = rec.fullText || '';
-      }
-    }
+    // 2. Client-side generation from the same extracted text
 
     const generated = await generateAdaptiveQuiz({
       docTitle,

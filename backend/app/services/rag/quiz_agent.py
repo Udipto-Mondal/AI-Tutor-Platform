@@ -722,7 +722,16 @@ def _retrieve_chunks(request: QuizGenerationRequest) -> List[DocumentChunk]:
         doc_chunks: List[DocumentChunk] = []
         for doc_id in request.doc_ids:
             doc_chunks.extend(_storage.get_document_chunks(doc_id))
-        if doc_chunks:
+        if not doc_chunks and request.context_text:
+            from app.services.rag.ingestion import chunk_text
+            doc_chunks = chunk_text(request.context_text, doc_id=request.doc_ids[0],
+                                    doc_name=request.doc_name or "Your notes", chunk_size=300, chunk_overlap=30)
+            if specific_topic:
+                terms = set(content_words(topic))
+                ranked = sorted(doc_chunks, key=lambda c: -len(terms & set(content_words(c.content))))
+                if ranked and terms & set(content_words(ranked[0].content)):
+                    return ranked[:6]
+        elif doc_chunks:
             vector_store.add_chunks(doc_chunks)
         if specific_topic:
             ranked = vector_store.query(topic, top_k=6, doc_ids=request.doc_ids)

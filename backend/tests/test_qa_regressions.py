@@ -151,3 +151,24 @@ def test_tutor_retrieves_from_selected_document():
     assert not off.citations  # nothing relevant in these notes: say so rather than quote something random
     for did in ("doc_qa_photo", "doc_qa_other"):
         storage.documents.pop(did, None)
+
+
+# Documents that live only in the browser (too big for the server, or wiped by a restart)
+def test_quiz_uses_browser_text_for_unknown_document():
+    quiz = create_quiz(QuizGenerationRequest(doc_ids=["doc_browser_only_1"], num_questions=4,
+                                             difficulty=DifficultyLevel.MEDIUM, include_handwritten=False,
+                                             context_text=PHOTO_NOTES, doc_name="photosynthesis notes.md"))
+    assert len(quiz.questions) == 4
+    text = " ".join(q.question_text + " " + q.expected_answer for q in quiz.questions).lower()
+    assert any(w in text for w in ("chloroplast", "calvin", "chlorophyll", "photosynthesis", "stroma", "nadph"))
+    assert "backpropagation" not in text
+
+
+def test_tutor_uses_browser_passages_and_never_other_documents():
+    _index("doc_qa_other", "WhitePaperQA.md", OTHER_NOTES)
+    res = run_socratic_tutor(SocraticTutorRequest(
+        message="Where does the Calvin cycle happen?", doc_ids=["doc_browser_only_2"],
+        doc_name="Cracking the Coding Interview.pdf",
+        context_chunks=["The Calvin cycle takes place in the stroma of the chloroplast."]))
+    assert res.citations and all("Cracking the Coding Interview.pdf" in c for c in res.citations)
+    assert "Humanitarian" not in res.reply

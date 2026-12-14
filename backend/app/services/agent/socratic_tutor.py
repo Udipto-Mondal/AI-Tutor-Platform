@@ -30,7 +30,18 @@ def _resolve_doc_ids(request: SocraticTutorRequest) -> Optional[List[str]]:
 def run_socratic_tutor(request: SocraticTutorRequest) -> SocraticTutorResponse:
     # 1. Retrieve passages from the student's selected document only
     doc_ids = _resolve_doc_ids(request)
-    retrieved_chunks = vector_store.query(request.message, top_k=3, doc_ids=doc_ids)
+    browser_passages = [p for p in (request.context_chunks or []) if p and p.strip()][:5]
+    if doc_ids:
+        retrieved_chunks = vector_store.query(request.message, top_k=3, doc_ids=doc_ids)
+    elif browser_passages or request.doc_ids:
+        # The document only exists in the student's browser: use the passages it sent,
+        # and never fall back to searching other people's documents.
+        from app.models.schemas import DocumentChunk
+        name = request.doc_name or request.current_topic or "Your notes"
+        retrieved_chunks = [DocumentChunk(id=f"browser_{i}", doc_id="browser", doc_name=name, chunk_index=i,
+                                          content=p[:3000]) for i, p in enumerate(browser_passages)]
+    else:
+        retrieved_chunks = vector_store.query(request.message, top_k=3)
     context_text = "\n\n".join([f"[{c.doc_name}, passage {c.chunk_index}]: {c.content}" for c in retrieved_chunks])
     citations = [f"{c.doc_name} (Chunk #{c.chunk_index})" for c in retrieved_chunks]
 

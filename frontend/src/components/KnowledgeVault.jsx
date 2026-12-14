@@ -355,11 +355,18 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
           loc => !deletedSet.has(loc.filename) && !deletedSet.has(loc.id)
         );
         const merged = [...validServerDocs];
-        currentLocal.forEach(loc => {
+        for (const loc of currentLocal) {
           if (!existingIds.has(loc.filename)) {
+            // Browser-only document: count passages from its stored text (older versions
+            // saved file size / 650 here, e.g. "86811 chunks" for a 54 MB PDF).
+            try {
+              const rec = await getDocumentText(loc.id);
+              const words = (rec?.fullText || '').split(/\s+/).filter(Boolean).length;
+              if (words > 0) loc.num_chunks = Math.max(1, Math.ceil(words / 450));
+            } catch { /* keep stored count */ }
             merged.push(loc);
           }
-        });
+        }
         setDocuments(merged);
         saveStoredDocuments(merged);
       } else {
@@ -410,9 +417,10 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
       ? extractedContent.topics
       : extractTopicsFromFilename(file.name);
 
-    const numChunks = (extractedContent?.chapters?.length > 0)
-      ? extractedContent.chapters.length
-      : Math.max(3, Math.round(file.size / 650));
+    // Estimate passages the same way the server chunks (about 450 words each);
+    // the server's real count replaces this if the upload reaches it.
+    const wordCount = (extractedContent?.fullText || '').split(/\s+/).filter(Boolean).length;
+    const numChunks = Math.max(1, Math.ceil(wordCount / 450));
 
     const docId = `doc_${Date.now()}`;
     const newDoc = {
@@ -440,7 +448,9 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
     setUploadPct(85);
 
     // 4. Try backend sync if running
-    try {
+    let syncedToServer = false;
+    const tooBigForServer = file.size > 20 * 1024 * 1024;
+    if (!tooBigForServer) try {
       const fd = new FormData();
       fd.append('file', file);
       const res = await fetch('/api/documents/upload', { method: 'POST', body: fd });
@@ -458,6 +468,7 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
           const finalized = [mergedDoc, ...documents.filter(d => d.filename !== file.name && d.id !== docId)];
           setDocuments(finalized);
           saveStoredDocuments(finalized);
+          syncedToServer = true;
         }
       }
     } catch {
@@ -465,9 +476,14 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
     }
 
     setUploadPct(100);
-    setStatus({
+    setStatus(syncedToServer ? {
       type: 'success',
       text: `"${file.name}" indexed successfully! ${topics.length} topics & chapters ready for Quiz Studio.`
+    } : {
+      type: 'info',
+      text: tooBigForServer
+        ? `"${file.name}" is over the server's 20 MB limit, so it is kept in this browser only. Leo and quizzes will still use its text from here.`
+        : `"${file.name}" is saved in this browser. The server copy could not be stored, so Leo and quizzes will use the text from this browser.`
     });
     setUploading(false);
     setTimeout(() => setUploadPct(0), 1200);

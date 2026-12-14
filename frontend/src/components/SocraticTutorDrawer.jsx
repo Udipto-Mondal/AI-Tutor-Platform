@@ -83,6 +83,23 @@ function generateLocalSocraticReply(userMsg, docContext, docTitle) {
   };
 }
 
+/* Split the document into ~1200-character passages and return the 4 that share the most words with the question. */
+function pickPassages(text, question, k = 4) {
+  if (!text) return [];
+  const words = (question.toLowerCase().match(/[a-z0-9\u0980-\u09ff]{3,}/g) || [])
+    .filter((w) => !['the', 'and', 'what', 'how', 'why', 'this', 'that', 'about', 'tell', 'with', 'from', 'does'].includes(w));
+  const passages = [];
+  for (let i = 0; i < text.length && passages.length < 4000; i += 1000) passages.push(text.slice(i, i + 1200));
+  if (words.length === 0) return passages.slice(0, k);
+  const scored = passages.map((p, idx) => {
+    const low = p.toLowerCase();
+    return { p, idx, score: words.reduce((acc, w) => acc + (low.includes(w) ? 1 : 0), 0) };
+  });
+  const best = scored.filter((x) => x.score > 0).sort((a, b) => b.score - a.score).slice(0, k);
+  // Nothing matched (e.g. "summarize this book"): use the opening passages
+  return (best.length ? best : scored.slice(0, k)).map((x) => x.p);
+}
+
 export default function SocraticTutorDrawer({ isOpen, onClose }) {
   const [messages, setMessages] = useState([INITIAL_MSG]);
   const [input, setInput]       = useState('');
@@ -99,7 +116,8 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
 
   /* Dynamic quick prompts based on the student's actual active document */
   const docs = getStoredDocuments();
-  const primaryDoc = docs[0] || null;
+  const [selectedDocId, setSelectedDocId] = useState(null);
+  const primaryDoc = docs.find((d) => d.id === selectedDocId) || docs[0] || null;
   const docTitle = primaryDoc ? cleanDocumentTitle(primaryDoc.filename) : 'Knowledge Vault';
   const isCoding = /\b(?:leetcode|dsa|data[\s_-]?structures?|algorithms?[\s_-]?design|cracking[\s_-]?the[\s_-]?coding)\b/i.test(primaryDoc?.filename || '');
 
@@ -126,10 +144,10 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
     ];
   } else if (isCoding) {
     dynamicPrompts = [
-      'Why does Sigmoid cause vanishing gradients?',
-      'Explain the chain rule in backpropagation',
-      'How does Adam optimizer work?',
-      'What is dropout regularization?'
+      `Summarize the key ideas of ${docTitle}`,
+      'How should I approach a new interview problem?',
+      'Explain Big-O time complexity with an example',
+      'Give me a practice question on arrays and strings'
     ];
   }
 
@@ -173,11 +191,23 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
       return;
     }
 
-    // Retrieve authentic document context from storage/IndexedDB
+    // If the question names another document in the library, answer from that one.
+    let targetDoc = primaryDoc;
+    const msgLower = msg.toLowerCase();
+    const named = docs.find((d) => d.id !== primaryDoc?.id &&
+      cleanDocumentTitle(d.filename).toLowerCase().length > 3 &&
+      msgLower.includes(cleanDocumentTitle(d.filename).toLowerCase()));
+    if (named) {
+      targetDoc = named;
+      setSelectedDocId(named.id);
+    }
+    const targetTitle = targetDoc ? cleanDocumentTitle(targetDoc.filename) : docTitle;
+
+    // Retrieve the document's text from this browser (IndexedDB)
     let docContext = '';
-    if (primaryDoc) {
+    if (targetDoc) {
       try {
-        const rec = await getDocumentText(primaryDoc.id);
+        const rec = await getDocumentText(targetDoc.id);
         docContext = rec?.fullText || '';
       } catch {
         // ignore
@@ -192,8 +222,11 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
         body: JSON.stringify({
           student_id: 'default_student',
           message: msg,
-          current_topic: docTitle,
-          doc_ids: primaryDoc ? [primaryDoc.id] : null,
+          current_topic: targetTitle,
+          doc_ids: targetDoc ? [targetDoc.id] : null,
+          doc_name: targetDoc ? targetDoc.filename : null,
+          // Passages from this browser, used when the server doesn't hold the document
+          context_chunks: pickPassages(docContext, msg),
           chat_history: messages.map((m) => ({ role: m.role, content: m.content })),
         }),
       });
@@ -206,7 +239,7 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
             role: 'assistant',
             content: data.reply,
             hints: data.hints_provided || [],
-            citations: data.citations || [docTitle],
+            citations: data.citations || [targetTitle],
             follow_up: data.follow_up_question,
           },
         ]);
@@ -218,7 +251,7 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
     }
 
     // 3. Grounded local Socratic synthesizer (never shows connection error)
-    const localReply = generateLocalSocraticReply(msg, docContext, docTitle);
+    const localReply = generateLocalSocraticReply(msg, docContext, targetTitle);
     setMessages((p) => [
       ...p,
       {
@@ -266,9 +299,23 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
                 <span>Gemini</span>
               </span>
             </div>
-            <p className="text-[11px] text-slate-400 truncate max-w-[210px]" title={docTitle}>
-              Grounded in {docTitle}
-            </p>
+            {docs.length > 1 ? (
+              <select
+                value={primaryDoc?.id || ''}
+                onChange={(e) => setSelectedDocId(e.target.value)}
+                className="text-[11px] text-slate-300 bg-[#0c1838] border border-blue-500/30 rounded px-1 py-0.5 max-w-[210px] truncate"
+                title="Document Leo answers from"
+                aria-label="Document Leo answers from"
+              >
+                {docs.map((d) => (
+                  <option key={d.id} value={d.id}>{cleanDocumentTitle(d.filename)}</option>
+                ))}
+              </select>
+            ) : (
+              <p className="text-[11px] text-slate-400 truncate max-w-[210px]" title={docTitle}>
+                Grounded in {docTitle}
+              </p>
+            )}
           </div>
         </div>
 
