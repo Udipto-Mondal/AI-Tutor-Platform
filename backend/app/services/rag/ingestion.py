@@ -65,6 +65,20 @@ def extract_topics_from_text(text: str) -> List[str]:
         if len(clean_h) > 3 and clean_h not in cleaned_topics:
             cleaned_topics.append(clean_h)
             
+    # 1b. Numbered section headings on their own line (typical of PDFs): "4.2 AI Pipeline"
+    if not cleaned_topics:
+        for line in text.splitlines():
+            m = re.match(r"^\s*\d{1,2}(?:\.\d{1,2})?\.?\s+([A-Z][A-Za-z ,&/()\-]{3,50})\s*$", line)
+            if m:
+                t = m.group(1).strip()
+                if t not in cleaned_topics and len(t.split()) <= 7:
+                    cleaned_topics.append(t)
+        # prefer top-level sections when there are many
+        if len(cleaned_topics) > 8:
+            top = [l for l in text.splitlines() if re.match(r"^\s*\d{1,2}\.\s+[A-Z]", l)]
+            tops = [re.sub(r"^\s*\d{1,2}\.\s+", "", l).strip() for l in top]
+            cleaned_topics = [t for t in cleaned_topics if t in tops] or cleaned_topics
+
     # 2. Look for chapter or section headings (English and Bengali: অধ্যায়, পরিচ্ছেদ, পর্ব, সূচি)
     if not cleaned_topics:
         sec_matches = re.findall(r"(?:অধ্যায়|পরিচ্ছেদ|পর্ব|সূচিপত্র|Chapter|Section|Part)\s*[:\-\—]?\s*([^\n\r]+)", text, flags=re.IGNORECASE)
@@ -93,7 +107,17 @@ def extract_topics_from_text(text: str) -> List[str]:
     if not cleaned_topics:
         cleaned_topics = ["Introduction & Overview", "Core Themes & Context", "Key Discussion & Analysis"]
         
-    return cleaned_topics[:8]
+    # Drop junk captured from PDFs (dot leaders, cut-off fragments, citation markers)
+    def _is_good(t: str) -> bool:
+        t = t.strip()
+        letters = sum(ch.isalpha() or "\u0980" <= ch <= "\u09FF" for ch in t)
+        first = t[:1]
+        starts_ok = first.isupper() or "\u0980" <= first <= "\u09FF"
+        return (len(t) >= 4 and starts_ok and len(t.split()) <= 7 and len(t) < 45
+                and letters >= 0.7 * len(t.replace(" ", "")) and "...." not in t
+                and not re.search(r"[(\[,]\s*$", t))
+    good = [t.strip(" .,:;-") for t in cleaned_topics if _is_good(t)]
+    return good[:8] if good else ["Introduction & Overview", "Core Themes & Context", "Key Discussion & Analysis"]
 
 CHUNKER_VERSION = 2
 PARA_MARK = "\u2063"  # invisible separator, turned into a newline when the chunk is joined

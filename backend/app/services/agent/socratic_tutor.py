@@ -50,7 +50,7 @@ Recent conversation:
 Student: "{request.message}"
 
 Reply ONLY with JSON: {{"reply": "...", "hint": "...", "follow_up_question": "..."}}"""
-        data = generate_json(prompt)
+        data = generate_json(prompt, timeout=40)
         if isinstance(data, dict) and data.get("reply"):
             return SocraticTutorResponse(
                 reply=str(data["reply"]),

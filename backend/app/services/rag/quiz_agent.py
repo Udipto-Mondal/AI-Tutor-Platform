@@ -748,7 +748,16 @@ def create_quiz(request: QuizGenerationRequest) -> Quiz:
         generated_questions = _generate_from_chunks(chunks, request)
     if len(generated_questions) < request.num_questions:
         # Not enough usable text in the notes: top up from the built-in pool rather than invent from junk.
-        generated_questions += _generate_default_dl_quiz(request)[: request.num_questions - len(generated_questions)]
+        pool = _generate_default_dl_quiz(request.model_copy(update={"num_questions": max(12, request.num_questions)}))
+        by_type = {}
+        for q in pool:
+            by_type.setdefault(q.question_type, []).append(q)
+        mixed = []  # interleave MCQ / short / handwritten so a small quiz still mixes formats
+        while any(by_type.values()):
+            for t in list(by_type):
+                if by_type[t]:
+                    mixed.append(by_type[t].pop(0))
+        generated_questions += mixed[: request.num_questions - len(generated_questions)]
 
     topics_list = list(dict.fromkeys(_clean_text(q.topic) for q in generated_questions if q.topic))
     if chunks and request.doc_ids:

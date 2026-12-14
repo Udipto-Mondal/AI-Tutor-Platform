@@ -26,13 +26,19 @@ def generate_text(prompt: str, image: Any = None, timeout: int = 25) -> Optional
     """Return the model's text reply, or None if no key is set or the call fails."""
     if not llm_available():
         return None
-    try:
-        parts = [prompt, image] if image is not None else prompt
-        response = _model().generate_content(parts, request_options={"timeout": timeout})
-        return (response.text or "").strip()
-    except Exception as e:
-        print(f"[LLM] Gemini call failed ({settings.GEMINI_MODEL}): {e}")
-        return None
+    import time
+    parts = [prompt, image] if image is not None else prompt
+    for attempt in range(2):  # one retry: free-tier calls occasionally time out or hit a brief rate limit
+        try:
+            response = _model().generate_content(parts, request_options={"timeout": timeout})
+            text = (response.text or "").strip()
+            if text:
+                return text
+        except Exception as e:
+            print(f"[LLM] Gemini call failed ({settings.GEMINI_MODEL}, attempt {attempt + 1}): {e}")
+        if attempt == 0:
+            time.sleep(1.5)
+    return None
 
 
 def generate_json(prompt: str, image: Any = None, timeout: int = 25) -> Optional[Any]:
