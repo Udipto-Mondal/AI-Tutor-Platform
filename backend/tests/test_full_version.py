@@ -162,3 +162,20 @@ def test_broken_bengali_text_is_detected():
     assert needs_ocr(garbled, 1) == "garbled_bengali"
     assert needs_ocr(real, 1) is None
     assert needs_ocr("", 5) == "no_text_layer"
+
+
+def test_upload_after_restart_keeps_stored_documents_searchable():
+    """A fresh server whose first action is an upload must still search the stored documents."""
+    from app.services.rag.vector_store import VectorStore
+    from app.models.schemas import DocumentChunk
+    from app.db.storage import storage
+    stored = next(iter(storage.chunks.values()), None)
+    if stored is None:
+        return
+    fresh = VectorStore()
+    fresh.collection = None  # keyword path: no shared on-disk index
+    fresh.add_chunks([DocumentChunk(id="doc_new00000_chunk_000", doc_id="doc_new00000", doc_name="new.pdf",
+                                    chunk_index=0, content="a brand new upload about photosynthesis", metadata={})])
+    words = [w for w in stored.content.split() if len(w) > 3][:3]
+    hits = fresh.query(" ".join(words), doc_ids=[stored.doc_id])
+    assert hits and all(h.doc_id == stored.doc_id for h in hits)

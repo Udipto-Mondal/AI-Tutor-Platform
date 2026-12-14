@@ -87,7 +87,16 @@ class VectorStore:
             self.chroma_client = None
             self.collection = None
 
+    def _ensure_hydrated(self):
+        # Load every stored document once per process, before the first add or search.
+        # Without this, an upload right after a restart filled the index with only the
+        # new file and the stored documents were never searched again.
+        if not getattr(self, "_hydrated", False):
+            self._hydrated = True
+            self.hydrate_from_storage()
+
     def add_chunks(self, chunks: List[DocumentChunk]):
+        self._ensure_hydrated()
         for c in chunks:
             self.in_memory_chunks[c.id] = c
             
@@ -108,6 +117,7 @@ class VectorStore:
 
     def remove_chunks(self, doc_id: str):
         """Remove all chunks belonging to a document from in-memory index and ChromaDB."""
+        self._ensure_hydrated()
         chunk_ids = [cid for cid, c in self.in_memory_chunks.items() if c.doc_id == doc_id]
         for cid in chunk_ids:
             del self.in_memory_chunks[cid]
@@ -133,9 +143,7 @@ class VectorStore:
             print(f"[VectorStore] Hydration warning: {e}")
 
     def query(self, query_text: str, top_k: int = 4, doc_ids: Optional[List[str]] = None) -> List[DocumentChunk]:
-        if not self.in_memory_chunks:
-            self.hydrate_from_storage()
-            
+        self._ensure_hydrated()
         if not self.in_memory_chunks:
             return []
 
