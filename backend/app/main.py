@@ -33,16 +33,24 @@ async def lifespan(app: FastAPI):
     logger.info("[%s] Starting up...", settings.PROJECT_NAME)
     model_path = settings.MODELS_DIR / "production_weak_topic_model.joblib"
     if not model_path.exists():
-        logger.info("[%s] Production ML model not found at %s; running training pipeline...", settings.PROJECT_NAME, model_path)
-        try:
-            mlops_dir = Path(__file__).resolve().parent.parent.parent / "mlops"
-            if str(mlops_dir) not in sys.path:
-                sys.path.insert(0, str(mlops_dir))
-            from train_knowledge_model import train_and_track_experiments
-            train_and_track_experiments()
-            knowledge_tracer._load_production_model()
-        except Exception as e:
-            logger.warning("[%s] Auto-training skipped: %s", settings.PROJECT_NAME, e)
+        # Train in a background thread so the server binds its port and passes the
+        # host's health check right away (training + MLflow can take minutes on a small instance).
+        import threading
+
+        def _train():
+            logger.info("[%s] Production ML model not found at %s; training in background...", settings.PROJECT_NAME, model_path)
+            try:
+                mlops_dir = Path(__file__).resolve().parent.parent.parent / "mlops"
+                if str(mlops_dir) not in sys.path:
+                    sys.path.insert(0, str(mlops_dir))
+                from train_knowledge_model import train_and_track_experiments
+                train_and_track_experiments()
+                knowledge_tracer._load_production_model()
+                logger.info("[%s] Background training finished.", settings.PROJECT_NAME)
+            except Exception as e:
+                logger.warning("[%s] Auto-training skipped: %s", settings.PROJECT_NAME, e)
+
+        threading.Thread(target=_train, name="startup-training", daemon=True).start()
     try:
         await load_sample_materials()
         logger.info("[%s] Sample materials loaded successfully.", settings.PROJECT_NAME)
