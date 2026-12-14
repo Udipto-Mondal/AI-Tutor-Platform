@@ -52,8 +52,10 @@ export function sanitizeExtractedText(str) {
     .replace(/the\s+[\uFFFD\.\·]+\s*CODING/gi, 'the CODING')
     // Fix hyphenated line wraps (e.g. "com-\nplexity" -> "complexity")
     .replace(/([a-zA-Z]{3,})-\s*\n\s*([a-zA-Z]{3,})/g, '$1$2')
-    // Collapse redundant spaces
+    // Collapse redundant spaces and blank lines
     .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
@@ -91,9 +93,19 @@ export async function extractDocumentContent(file) {
         try {
           const page = await pdf.getPage(i);
           const content = await page.getTextContent();
-          const pageRaw = content.items
-            .map((item) => item.str || '')
-            .join(' ');
+          // Keep the PDF's own line breaks so headings such as "3 Method" stay on
+          // their own line (joining everything with spaces hid every heading).
+          let pageRaw = '';
+          let lastY = null;
+          for (const item of content.items) {
+            const y = Array.isArray(item.transform) ? item.transform[5] : null;
+            if (lastY !== null && y !== null && Math.abs(y - lastY) > 2 && !pageRaw.endsWith('\n')) {
+              pageRaw += '\n';
+            }
+            pageRaw += item.str || '';
+            pageRaw += item.hasEOL ? '\n' : ' ';
+            lastY = y;
+          }
           const cleanedPage = sanitizeExtractedText(pageRaw);
           if (cleanedPage && cleanedPage.length > 5) {
             pagesData.push({ pageNumber: i, text: cleanedPage });
@@ -110,6 +122,10 @@ export async function extractDocumentContent(file) {
       // Fallback: try raw text decode in case it contains readable streams
       try {
         const raw = await file.text();
+        // A real PDF's raw bytes are compressed streams, never readable notes:
+        // indexing them produced thousands of garbage "chunks". Only plain-text
+        // files mislabelled as .pdf get this fallback.
+        if (raw.startsWith('%PDF')) throw pdfErr;
         const readable = sanitizeExtractedText(raw.replace(/[^\x20-\x7E\u0980-\u09FF\n\r\t]/g, ' '));
         if (readable.length > 200) {
           return processExtractedText(readable, file.name, 1, [{ pageNumber: 1, text: readable }]);
@@ -139,7 +155,7 @@ function processExtractedText(fullText, filename, numPages, pagesData = []) {
   // Extract topic list
   let topics = [];
   if (chapters.length > 0) {
-    topics = chapters.map(c => c.title);
+    topics = chapters.map(c => c.title).filter(t => isStudyTopic(t));
   } else {
     topics = generateFallbackTopics(fullText, filename, isBangla);
   }
@@ -169,67 +185,75 @@ function extractChapters(text, isBangla) {
   const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const chapters = [];
 
-  // Patterns for chapter headings
-  // 1. Bengali numbered items: ১. ..., ২. ..., ১৫. ..., অধ্যায় ১, ইত্যাদি
-  // 2. English numbered items: 1. Introduction, Chapter 1, Section 2.1
-  const banglaNumRegex = /^(?:[১-৯][০-৯]*|[1-9][0-9]*)\s*[\.\:\-]\s*([^\.]{3,70})/i;
-  const banglaChapterRegex = /^(?:সূচিপত্র|অধ্যায়\s+[১-৯0-9]+|দৃশ্য\s+[১-৯0-9]+)\s*[\:\-]?\s*(.*)/i;
-  const englishChapterRegex = /^(?:Chapter\s+\d+|Section\s+\d+|Part\s+[IVX\d]+|[0-9]+\.[0-9]*)\s*[\:\-]?\s*([^\.]{3,70})/i;
+  // A heading is a whole short line: "3 Method", "2.1 Related Work", "IV. RESULTS",
+  // "Chapter 2: Arrays", "# Title", "১. ভূমিকা", "অধ্যায় ২".
   const markdownHeaderRegex = /^#{1,3}\s+(.+)$/;
+  const numberedRegex = /^(?:[১-৯][০-৯]*|\d{1,2}(?:\.\d{1,2}){0,2})\.?\s*[\.\:\-]?\s+(\S.{2,70})$/;
+  const romanRegex = /^[IVX]{1,4}\.\s+(\S.{2,60})$/;
+  const keywordRegex = isBangla
+    ? /^(?:অধ্যায়\s*[১-৯০-৯0-9]+|দৃশ্য\s*[১-৯০-৯0-9]+)\s*[\:\-\.]?\s*(.*)$/
+    : /^(?:Chapter|Section|Part)\s+[\dIVX]+\s*[\:\-\.]?\s*(.*)$/i;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-
-    // Check markdown header
-    let match = line.match(markdownHeaderRegex);
-    if (match && match[1]) {
-      const cleanTitle = cleanHeading(match[1]);
-      if (cleanTitle && cleanTitle.length < 80) {
-        chapters.push({ title: cleanTitle, lineIndex: i });
-        continue;
-      }
-    }
-
-    // Check Bengali numbering
-    match = line.match(banglaNumRegex);
-    if (match && match[0]) {
-      const cleanTitle = cleanHeading(match[0]);
-      if (cleanTitle && cleanTitle.length >= 4 && cleanTitle.length <= 80) {
-        chapters.push({ title: cleanTitle, lineIndex: i });
-        continue;
-      }
-    }
-
-    // Check Chapter keyword
-    match = line.match(isBangla ? banglaChapterRegex : englishChapterRegex);
-    if (match && match[0]) {
-      const cleanTitle = cleanHeading(match[0]);
-      if (cleanTitle && cleanTitle.length >= 4 && cleanTitle.length <= 80) {
-        chapters.push({ title: cleanTitle, lineIndex: i });
-        continue;
-      }
+    if (line.length > 90) continue;
+    let title = null;
+    let m = line.match(markdownHeaderRegex);
+    if (m) title = m[1];
+    else if (/^(?:Abstract|References|Bibliography|Acknowledge?ments?|Appendix(?:\s+[A-Z\d].{0,50})?)$/i.test(line)) title = line;
+    else if ((m = line.match(keywordRegex))) title = line;
+    else if ((m = line.match(numberedRegex)) || (m = line.match(romanRegex))) title = line;
+    if (!title) continue;
+    const cleanTitle = cleanHeading(title);
+    if (isMeaningfulHeading(cleanTitle)) {
+      chapters.push({ title: cleanTitle, lineIndex: i });
     }
   }
 
-  // Deduplicate and associate text slices
+  // Deduplicate (tables of contents repeat headings) and attach each section's text
   const uniqueChapters = [];
   const seen = new Set();
-
   for (let i = 0; i < chapters.length; i++) {
     const ch = chapters[i];
-    const key = ch.title.toLowerCase().replace(/\s+/g, '');
-    if (!seen.has(key)) {
-      seen.add(key);
-      const nextLineIdx = chapters[i + 1] ? chapters[i + 1].lineIndex : Math.min(lines.length, ch.lineIndex + 50);
-      const sliceText = lines.slice(ch.lineIndex, nextLineIdx).join(' ');
-      uniqueChapters.push({
-        title: ch.title,
-        text: sliceText.slice(0, 3000)
-      });
-    }
+    const key = ch.title.toLowerCase().replace(/[^a-z\u0980-\u09ff]/g, '');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const nextLineIdx = chapters[i + 1] ? chapters[i + 1].lineIndex : lines.length;
+    const sliceText = lines.slice(ch.lineIndex, nextLineIdx).join('\n');
+    if (sliceText.split(/\s+/).length < 25) continue; // a heading with no body (e.g. a contents line)
+    uniqueChapters.push({ title: ch.title, text: sliceText.slice(0, 20000) });
   }
 
-  return uniqueChapters.slice(0, 12);
+  return uniqueChapters.slice(0, 25);
+}
+
+/** Sections worth quizzing on (not the reference list or acknowledgements). */
+export function isStudyTopic(t) {
+  return isMeaningfulHeading(t) && !/^(?:references|bibliography|acknowledge?ments?)$/i.test(String(t).trim());
+}
+
+/**
+ * True for a real section title, false for junk such as "0.964 0" (a table row),
+ * figure labels, page numbers or long sentences.
+ */
+export function isMeaningfulHeading(raw) {
+  if (!raw) return false;
+  const t = String(raw)
+    .replace(/^#+\s*/, '')
+    .replace(/^(?:chapter|section|part)\s+[\dIVX]+\s*[\:\-\.]?\s*/i, '')
+    .replace(/^(?:অধ্যায়|দৃশ্য)\s*[১-৯০-৯0-9]+\s*[\:\-\.]?\s*/, '')
+    .replace(/^(?:[১-৯][০-৯]*|\d{1,2}(?:\.\d{1,2}){0,2}|[IVX]{1,4})\.?\s*[\.\:\-]?\s*/, '')
+    .trim();
+  if (t.length < 3 || t.length > 70) return false;
+  const chars = t.replace(/\s+/g, '');
+  const letters = (chars.match(/[A-Za-z\u0980-\u09FF]/g) || []).length;
+  if (letters / chars.length < 0.7) return false;
+  if (!/[A-Za-z]{3,}|[\u0980-\u09FF]{2,}/.test(t)) return false;
+  if (!/^[A-Z\u0980-\u09FF]/.test(t)) return false;
+  if (t.split(/\s+/).length > 9) return false;
+  if (/[.,;]$/.test(t) || /\.{2,}|=|https?:|www\./i.test(t)) return false;
+  if (/^(?:fig(?:ure)?|table|eq(?:uation)?|page)\b/i.test(t)) return false;
+  return true;
 }
 
 export function cleanDocumentTitle(filename) {

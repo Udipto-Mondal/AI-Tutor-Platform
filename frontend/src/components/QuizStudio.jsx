@@ -25,7 +25,7 @@ import MathText from './MathText';
 import { getStoredDocuments, saveStoredDocuments, extractTopicsFromFilename } from '../utils/documentStorage';
 import { generateAdaptiveQuiz, CS_TOPIC_BANKS, getStandardQuizMinutes } from '../utils/quizGenerator';
 import { getDocumentText, saveDocumentText } from '../utils/textStore';
-import { extractDocumentContent, cleanDocumentTitle } from '../utils/pdfExtractor';
+import { extractDocumentContent, cleanDocumentTitle, isStudyTopic } from '../utils/pdfExtractor';
 
 function cleanTopicString(str) {
   if (!str) return 'Core Concepts';
@@ -87,13 +87,16 @@ export default function QuizStudio({
     const isCodingDoc = /\b(?:leetcode|dsa|data[\s_-]?structures?|algorithms?[\s_-]?design|cracking[\s_-]?the[\s_-]?coding)\b/i.test(doc?.filename || '');
 
     let rawTopics = [];
-    if (textRec?.chapters?.length > 0) {
+    // Older uploads saved junk "chapters" such as "0.964 0" (a table row); skip those.
+    const goodChapters = (textRec?.chapters || []).filter(c => isStudyTopic(c.title));
+    const goodTopics = (doc?.topics_covered || []).filter(t => isStudyTopic(t));
+    if (goodChapters.length > 0) {
       const allLabel = textRec.isBangla 
         ? 'সকল অধ্যায় ও সামগ্রিক বিষয়বস্তু' 
         : 'All Chapters & Topics';
-      rawTopics = [allLabel, ...textRec.chapters.map(c => cleanTopicString(c.title))];
-    } else if (doc?.topics_covered?.length > 0) {
-      rawTopics = doc.topics_covered.map(t => cleanTopicString(t));
+      rawTopics = [allLabel, ...goodChapters.map(c => cleanTopicString(c.title))];
+    } else if (goodTopics.length > 0) {
+      rawTopics = goodTopics.map(t => cleanTopicString(t));
     } else if (doc?.filename) {
       rawTopics = extractTopicsFromFilename(doc.filename);
     }

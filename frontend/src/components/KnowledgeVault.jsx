@@ -32,7 +32,7 @@ import {
   unmarkDocumentDeleted,
   getDeletedFilenames
 } from '../utils/documentStorage';
-import { extractDocumentContent, sanitizeExtractedText, cleanDocumentTitle, cleanTopicString } from '../utils/pdfExtractor';
+import { extractDocumentContent, sanitizeExtractedText, cleanDocumentTitle, cleanTopicString, isMeaningfulHeading } from '../utils/pdfExtractor';
 import { saveDocumentText, getDocumentText } from '../utils/textStore';
 
 /* ─── Tiny Helpers ─────────────────────────────────────── */
@@ -364,6 +364,9 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
               const words = (rec?.fullText || '').split(/\s+/).filter(Boolean).length;
               if (words > 0) loc.num_chunks = Math.max(1, Math.ceil(words / 450));
             } catch { /* keep stored count */ }
+            // Drop junk topics saved by older versions (e.g. "0.964 0" from a table)
+            const good = (loc.topics_covered || []).filter(t => isMeaningfulHeading(t));
+            if (good.length > 0) loc.topics_covered = good;
             merged.push(loc);
           }
         }
@@ -521,8 +524,52 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
       if (stored) {
         let generatedChunks = [];
 
+        // Case 0: the whole text is stored. Split it into ~450-word passages, the same
+        // size the server uses (so the count matches the card), and label each passage
+        // with the section heading it falls under.
+        if (stored.fullText && stored.fullText.split(/\s+/).length > 60) {
+          const text = sanitizeExtractedText(stored.fullText.replace(/--- Page \d+ ---/g, '\n\n'));
+          const headings = (stored.chapters || [])
+            .filter(c => isMeaningfulHeading(c.title))
+            .map(c => ({ title: cleanTopicString(c.title), at: text.indexOf(c.title) }))
+            .filter(h => h.at >= 0)
+            .sort((a, b) => a.at - b.at);
+          const fallbackTopics = (doc.topics_covered || []).filter(t => isMeaningfulHeading(t));
+          const wordRe = /\S+/g;
+          const words = [];
+          let m;
+          while ((m = wordRe.exec(text)) !== null) words.push({ w: m[0], at: m.index });
+          const size = 450;
+          for (let start = 0, idx = 0; start < words.length; start += size, idx++) {
+            const slice = words.slice(start, start + size);
+            const content = slice.map(x => x.w).join(' ');
+            const pos = slice[Math.floor(slice.length / 2)].at; // section covering the middle
+            const current = headings.filter(h => h.at <= pos).pop();
+            const topic = current?.title
+              || (headings.length === 0 && fallbackTopics.length ? fallbackTopics[idx % fallbackTopics.length] : null)
+              || (idx === 0 ? 'Opening section' : 'Overview');
+            generatedChunks.push({
+              id: `chroma_${doc.id}_chk_${idx}`,
+              chunk_index: idx,
+              page_label: `Chunk #${idx}`,
+              content,
+              metadata: {
+                doc_id: doc.id,
+                filename: doc.filename,
+                chunk_index: idx,
+                word_count: slice.length,
+                token_count: Math.round(slice.length * 1.33),
+                topic,
+                dimensions: 384,
+                embedding_model: 'all-MiniLM-L6-v2',
+                distance_metric: 'Cosine Distance',
+                similarity_score: Math.max(0.5, 0.95 - idx * 0.01).toFixed(3)
+              }
+            });
+          }
+        }
         // Case A: Structured pages stored
-        if (stored.pages && stored.pages.length > 0) {
+        else if (stored.pages && stored.pages.length > 0) {
           generatedChunks = stored.pages.map((p, idx) => {
             const cleanContent = sanitizeExtractedText(p.text);
             const wordCount = cleanContent.split(/\s+/).filter(Boolean).length;
