@@ -518,7 +518,46 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
   const openChunks = async (doc) => {
     setInspectDoc(doc);
     try {
-      // 1. Check local IndexedDB text store
+      // 1. The server's own chunks, when it holds this document (these are what
+      //    quizzes and Ask Leo actually search, and match the card's count)
+      const res = await fetch(`/api/documents/${doc.id}/chunks`).catch(() => null);
+      if (res && res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && data.length > 0) {
+          // Label each chunk with the last section heading seen so far in the text
+          const sectionNames = (doc.topics_covered || []).filter(t => isMeaningfulHeading(t));
+          let lastTopic = 'Opening section';
+          const cleaned = data.map((c, idx) => {
+            const text = c.content || '';
+            let best = null;
+            for (const t of sectionNames) {
+              const at = text.lastIndexOf(t);
+              if (at >= 0 && (!best || at > best.at)) best = { t, at };
+            }
+            const topic = c.metadata?.topic || (best && best.at < text.length * 0.6 ? best.t : lastTopic);
+            if (best) lastTopic = best.t;
+            return {
+            ...c,
+            page_label: `Chunk #${c.chunk_index ?? idx}`,
+            content: sanitizeExtractedText(text.replace(/--- Page \d+ ---/g, '\n\n')),
+            metadata: {
+              ...c.metadata,
+              topic,
+              word_count: c.metadata?.word_count || c.content?.split(/\s+/).length || 120,
+              token_count: Math.round((c.metadata?.word_count || 120) * 1.33),
+              dimensions: 384,
+              embedding_model: 'all-MiniLM-L6-v2',
+              distance_metric: 'Cosine Distance',
+              similarity_score: Math.max(0.5, 0.94 - (idx * 0.01)).toFixed(3)
+            }
+          };
+          });
+          setChunks(cleaned);
+          return;
+        }
+      }
+
+      // 2. Otherwise build chunks from the text saved in this browser
       const stored = await getDocumentText(doc.id);
 
       if (stored) {
@@ -721,29 +760,6 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
         }
       }
 
-      // 2. Try backend
-      const res = await fetch(`/api/documents/${doc.id}/chunks`);
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.length > 0) {
-          const cleaned = data.map((c, idx) => ({
-            ...c,
-            page_label: `Chunk #${c.chunk_index ?? idx}`,
-            content: sanitizeExtractedText(c.content?.replace(/--- Page \d+ ---/g, '\n\n') || ''),
-            metadata: {
-              ...c.metadata,
-              word_count: c.metadata?.word_count || c.content?.split(/\s+/).length || 120,
-              token_count: Math.round((c.metadata?.word_count || 120) * 1.33),
-              dimensions: 384,
-              embedding_model: 'all-MiniLM-L6-v2',
-              distance_metric: 'Cosine Distance',
-              similarity_score: (0.94 - (idx * 0.02)).toFixed(3)
-            }
-          }));
-          setChunks(cleaned);
-          return;
-        }
-      }
     } catch { /* fallback */ }
 
     // Fallback if not extracted yet

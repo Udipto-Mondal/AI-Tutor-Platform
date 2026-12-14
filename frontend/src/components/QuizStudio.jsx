@@ -33,7 +33,7 @@ function cleanTopicString(str) {
     .replace(/^Comprehensive Overview \((.*)\)$/i, '$1')
     .replace(/\[[^\]]*\]/g, '')
     .replace(/\([^)]*\)/g, '')
-    .replace(/\b(?:189|programming questions|solutions|edition|pdf|ebook|download|www\.[^\s]+)\b/gi, '')
+    .replace(/\b(?:189|programming questions(?:\s+(?:and|&)\s+solutions)?|edition|pdf|ebook|download|www\.[^\s]+)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 

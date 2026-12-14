@@ -242,7 +242,9 @@ export function isMeaningfulHeading(raw) {
     .replace(/^#+\s*/, '')
     .replace(/^(?:chapter|section|part)\s+[\dIVX]+\s*[\:\-\.]?\s*/i, '')
     .replace(/^(?:অধ্যায়|দৃশ্য)\s*[১-৯০-৯0-9]+\s*[\:\-\.]?\s*/, '')
-    .replace(/^(?:[১-৯][০-৯]*|\d{1,2}(?:\.\d{1,2}){0,2}|[IVX]{1,4})\.?\s*[\.\:\-]?\s*/, '')
+    // Strip "3.1", "3.1.", "১.", "IV." numbering. Roman numerals need a dot so
+    // words like "Vision" keep their first letter.
+    .replace(/^(?:(?:[১-৯][০-৯]*|\d{1,2}(?:\.\d{1,2}){0,2})\.?\s*[\:\-]?\s*|[IVX]{1,4}\.\s+)/, '')
     .trim();
   if (t.length < 3 || t.length > 70) return false;
   const chars = t.replace(/\s+/g, '');
@@ -263,7 +265,7 @@ export function cleanDocumentTitle(filename) {
     .replace(/\[[^\]]*\]/g, '') // remove brackets like [EnglishOnlineClub.com]
     .replace(/\([^)]*\)/g, '') // remove parens like (6th Edition)
     .replace(/[-_]+/g, ' ')
-    .replace(/\b(?:189|programming questions|solutions|edition|pdf|ebook|download|www\.[^\s]+)\b/gi, '')
+    .replace(/\b(?:189|programming questions(?:\s+(?:and|&)\s+solutions)?|edition|pdf|ebook|download|www\.[^\s]+)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -287,7 +289,7 @@ export function cleanTopicString(str) {
     .replace(/^Comprehensive Overview \((.*)\)$/i, '$1')
     .replace(/\[[^\]]*\]/g, '')
     .replace(/\([^)]*\)/g, '')
-    .replace(/\b(?:189|programming questions|solutions|edition|pdf|ebook|download|www\.[^\s]+)\b/gi, '')
+    .replace(/\b(?:189|programming questions(?:\s+(?:and|&)\s+solutions)?|edition|pdf|ebook|download|www\.[^\s]+)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 
