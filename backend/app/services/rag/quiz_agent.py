@@ -806,6 +806,46 @@ def _generate_default_dl_quiz(request: QuizGenerationRequest) -> List[QuizQuesti
 
     return result[:needed]
 
+
+def _is_toc(chunk: DocumentChunk) -> bool:
+    """Table-of-contents chunks are mostly dot leaders and page numbers: useless for questions."""
+    return chunk.content.count("....") >= 5
+
+
+def _section_chunks(topic: str, doc_chunks: List[DocumentChunk], limit: int = 6) -> List[DocumentChunk]:
+    """When the topic is a heading in the notes, return the chunks of that section, in reading order.
+
+    BM25 alone ranks chunks by shared words, so a topic like "Privacy, Security, and Threat Analysis"
+    can pull in later sections that merely mention security. Starting from the heading keeps the
+    quiz on the section the student picked.
+    """
+    want = re.sub(r"\s+", " ", topic.strip().lower())
+    if len(want) < 4:
+        return []
+    ordered = sorted(doc_chunks, key=lambda c: (c.doc_id, c.chunk_index))
+    for i, c in enumerate(ordered):
+        if _is_toc(c):
+            continue
+        text = re.sub(r"\s+", " ", c.content.lower())
+        section = str(c.metadata.get("section") or "").lower()
+        pos = text.find(want)
+        if pos < 0 and want not in section:
+            continue
+        num = None
+        if pos >= 0:
+            m = re.search(r"(\d+)\.\s*$", text[max(0, pos - 8):pos])
+            num = int(m.group(1)) if m else None
+        picked = [c]
+        for nxt in ordered[i + 1:]:
+            if nxt.doc_id != c.doc_id or len(picked) >= limit:
+                break
+            picked.append(nxt)
+            if num is not None and re.search(rf"(^|\s){num + 1}\.\s+[A-Z\u0980-\u09FF]", nxt.content):
+                break                         # the next numbered section starts in this chunk
+        return picked
+    return []
+
+
 def _retrieve_chunks(request: QuizGenerationRequest, allowed_doc_ids: Optional[List[str]] = None) -> List[DocumentChunk]:
     """Chunks from the selected document(s), ranked by the chosen topic when there is one."""
     topic = (request.topics or [None])[0]
@@ -823,6 +863,9 @@ def _retrieve_chunks(request: QuizGenerationRequest, allowed_doc_ids: Optional[L
             doc_chunks = chunk_text(request.context_text, doc_id=request.doc_ids[0],
                                     doc_name=request.doc_name or "Your notes", chunk_size=300, chunk_overlap=30)
             if specific_topic:
+                section = _section_chunks(topic, doc_chunks)
+                if section:
+                    return section
                 terms = set(content_words(topic))
                 ranked = sorted(doc_chunks, key=lambda c: -len(terms & set(content_words(c.content))))
                 if ranked and terms & set(content_words(ranked[0].content)):
@@ -830,9 +873,13 @@ def _retrieve_chunks(request: QuizGenerationRequest, allowed_doc_ids: Optional[L
         elif doc_chunks:
             vector_store.add_chunks(doc_chunks)
         if specific_topic:
-            ranked = vector_store.query(topic, top_k=6, doc_ids=request.doc_ids)
-            if ranked:
-                return ranked
+            section = _section_chunks(topic, doc_chunks)
+            ranked = [c for c in vector_store.query(topic, top_k=6, doc_ids=request.doc_ids) if not _is_toc(c)]
+            if len(section) >= 2:
+                return section
+            if section or ranked:
+                seen = {c.id for c in section}
+                return (section + [c for c in ranked if c.id not in seen])[:6]
         if len(doc_chunks) <= 8:
             return doc_chunks
         step = len(doc_chunks) / 8.0          # spread across the whole document
@@ -841,6 +888,29 @@ def _retrieve_chunks(request: QuizGenerationRequest, allowed_doc_ids: Optional[L
     if specific_topic:
         return vector_store.query(topic, top_k=6, doc_ids=allowed_doc_ids) if allowed_doc_ids != [] else []
     return []
+
+
+def _shuffle_mcq_options(questions: List[QuizQuestion]) -> None:
+    """Spread the right answer over A-D. Gemini (and the templates) put it first far too often."""
+    keys = ["A", "B", "C", "D"]
+    for q in questions:
+        if q.question_type != QuestionType.MCQ or not q.options or len(q.options) > 4:
+            continue
+        correct = next((o.text for o in q.options if o.key == q.correct_option), None)
+        if correct is None:
+            continue
+        old_key = q.correct_option
+        texts = [o.text for o in q.options]
+        random.shuffle(texts)
+        new_key = keys[texts.index(correct)]
+        q.options = [QuestionOption(key=keys[i], text=t) for i, t in enumerate(texts)]
+        q.correct_option = new_key
+        exp = (q.expected_answer or "").strip()
+        if not exp or re.match(rf"^{old_key}\s*[:.)]", exp):
+            q.expected_answer = f"{new_key}: {correct}"
+        if q.explanation:
+            q.explanation = re.sub(rf"\b(option|answer)\s+{old_key}\b", rf"\g<1> {new_key}", q.explanation,
+                                   flags=re.IGNORECASE)
 
 
 def create_quiz(request: QuizGenerationRequest, allowed_doc_ids: Optional[List[str]] = None) -> Quiz:
@@ -868,6 +938,7 @@ def create_quiz(request: QuizGenerationRequest, allowed_doc_ids: Optional[List[s
                     mixed.append(by_type[t].pop(0))
         generated_questions += mixed[: request.num_questions - len(generated_questions)]
 
+    _shuffle_mcq_options(generated_questions)
     topics_list = list(dict.fromkeys(_clean_text(q.topic) for q in generated_questions if q.topic))
     if chunks and request.doc_ids:
         raw_name = chunks[0].doc_name or "Uploaded Document"

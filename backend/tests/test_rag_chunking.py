@@ -238,3 +238,42 @@ def test_leo_uses_browser_passages_for_a_document_the_server_lost():
                                                 context_chunks=["Chlorophyll absorbs light in the thylakoids."]),
                            allowed_doc_ids=[])
     assert r.citations and r.citations[0].startswith("n.md")
+
+
+# ── quiz retrieval follows the chosen section; MCQ answers are spread over A-D ──
+
+def test_quiz_topic_retrieval_starts_at_section_heading():
+    from app.models.schemas import DocumentChunk
+    from app.services.rag.quiz_agent import _section_chunks
+
+    def ch(i, text):
+        return DocumentChunk(id=f"c{i}", doc_id="d1", doc_name="paper.pdf", chunk_index=i, content=text)
+
+    chunks = [
+        ch(0, "Contents 5. Deployment ........ 6 6. Privacy, Security, and Threat Analysis ........ 7 "
+              "7. Scalability ........ 9 ...."),
+        ch(1, "5. Deployment The system runs on edge devices with security patches applied nightly."),
+        ch(2, "end of deployment. 6. Privacy, Security, and Threat Analysis Biometric templates never leave the phone."),
+        ch(3, "Sybil attacks are blocked by zero-knowledge uniqueness proofs."),
+        ch(4, "Threat model ends here. 7. Scalability Sharding lets the ledger grow with security in mind."),
+        ch(5, "More scalability text about throughput and security."),
+    ]
+    got = [c.chunk_index for c in _section_chunks("Privacy, Security, and Threat Analysis", chunks)]
+    assert got == [2, 3, 4]          # skips the contents page, stops where section 7 starts
+
+
+def test_mcq_correct_answers_are_spread_over_letters():
+    from app.models.schemas import QuizQuestion, QuestionOption, QuestionType, DifficultyLevel
+    from app.services.rag.quiz_agent import _shuffle_mcq_options
+
+    qs = [QuizQuestion(id=f"q{i}", question_type=QuestionType.MCQ, topic="t", question_text="?",
+                       difficulty=list(DifficultyLevel)[0], explanation="Option A is right.",
+                       options=[QuestionOption(key=k, text=f"{k}{i}") for k in "ABCD"],
+                       correct_option="A", expected_answer=f"A: A{i}") for i in range(40)]
+    _shuffle_mcq_options(qs)
+    letters = {q.correct_option for q in qs}
+    assert len(letters) >= 3
+    for i, q in enumerate(qs):
+        right = next(o.text for o in q.options if o.key == q.correct_option)
+        assert right == f"A{i}"
+        assert q.expected_answer == f"{q.correct_option}: A{i}"
