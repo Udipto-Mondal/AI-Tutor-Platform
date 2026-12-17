@@ -23,7 +23,7 @@ from app.core.user import current_user, is_admin, can_read, can_delete
 logger = get_logger(__name__)
 router = APIRouter(prefix="/documents", tags=["Documents & RAG Vault"])
 
-ALLOWED_EXTENSIONS = {".pdf", ".md", ".markdown", ".txt", ".docx", ".doc"}
+ALLOWED_EXTENSIONS = {".pdf", ".md", ".markdown", ".txt", ".docx", ".pptx"}
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
 
 @router.post("/upload", response_model=IngestionResponse)

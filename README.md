@@ -168,15 +168,20 @@ Outputs are saved to `data/models/evaluation_report.json`.
 | `Random_Forest` | Tree Ensemble | 0.8828 | 0.9081 | 0.9331 | 0.9204 | 0.9511 |
 | `Hist_Gradient_Boosting` | Selected Production Model | **0.8939** | **0.9260** | 0.9281 | **0.9270** | **0.9597** |
 
-### RAG Retrieval & Vision Evaluation
-- **RAG Top-5 Hit Rate:** `6 / 7` queries (`85.71%`), average query latency `33.44 ms` on indexed sample materials.
-- **Handwriting Grader:** Drawn mathematical derivation with rubric keywords scored `0.77` (`is_correct: true`).
+### Leakage check
+The synthetic label (`needs_remediation`) is partly defined from the current answer, so the model was retrained without `is_correct`: ROC-AUC stays at `0.9592` (F1 `0.9273`), so the score does not come from that one feature. The data itself is synthetic (`mlops/generate_student_data.py`), not ASSISTments, so these numbers show the pipeline works, not real-student accuracy.
+
+### RAG Retrieval & Vision Evaluation (re-run Dec 2026, BM25 + section-aware chunks)
+- **RAG Top-5 Hit Rate:** `16 / 16` queries (`100%`), **Top-1:** `93.75%`, across three documents (8, 4 and 21 chunks), each query asked against its own document as in the app. Average query latency under `0.1 ms`. Goal in the proposal: 85% top-5.
+- **Paraphrase queries** (no shared words with the notes): `1 / 2` found. Lexical search cannot match meaning; see failure case 3.
+- **Handwriting:** a blank page scores `0` (ink check). Reading is done by Gemini's vision model on the live site; the PyTorch CNN in `cnn_grader.py` is an untrained prototype and is not used to read answers.
 
 ### Observed Failure Cases
 1. **Weak-Topic Classifier False Negative:** On `Regularization & Dropout` (`difficulty=2.0`, `historical_accuracy=0.50`, `days_since_last_review=5`), the model predicted `risk=0.4666` (`< 0.50`) because the single latest attempt was correct (`is_correct=1`), missing the underlying remediation need.
 2. **Weak-Topic Classifier False Positive:** On `Asymptotic Complexity (Big-O)` (`difficulty=2.0`, `is_correct=1`), the model predicted `risk=0.6206` (`>= 0.50`) driven by higher response latency (`106.9s`), over-flagging a topic whose ground-truth label was `0`.
 3. **RAG Lexical Mismatch:** Querying `"binary search time complexity O(log n)"` across combined collections ranked a Chain Rule / Backpropagation chunk ahead of the expected snippet in Top-5 because the local 128-dimensional hashed bag-of-words embedder lacks dense semantic synonym matching. *Fixed (Dec 2026):* ranking now uses BM25 over section-aware chunks, and this query returns the data-structures notes first; true synonym matching would still need dense embeddings.
-4. **Offline Handwriting Heuristic Without Vision API:** When `GEMINI_API_KEY` is unset and no typed fallback notes are provided, `HandwritingMathCNN` (which uses initialized prototype weights rather than IAM/EMNIST training) combined with question-keyword fallback returned `0.77` even on a blank white image. Full OCR accuracy requires setting `GEMINI_API_KEY` or adding stroke-density gating for empty canvases.
+4. **Handwriting without the vision API:** `HandwritingMathCNN` has untrained prototype weights (no IAM/EMNIST training), so it cannot read handwriting. Blank pages are now rejected by an ink-ratio check (score `0`); without `GEMINI_API_KEY` the student types what they wrote and that text is marked.
+5. **RAG paraphrase miss:** `"why deep nets forget early layer updates during training"` does not retrieve the vanishing-gradient passage because it shares no words with it.
 
 ---
 

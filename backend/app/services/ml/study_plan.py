@@ -113,6 +113,69 @@ def _topic_quiz_passages(topic: str) -> str:
         return ""
 
 
+def _find_topic_notes(t: str, doc_ids: Optional[List[str]], topic_docs: Optional[Dict[str, List[str]]] = None):
+    """(chunks, quoted_text) for a topic, looked up only in the document(s) it was quizzed from.
+
+    Searching every document by topic name is what produced cards about an unrelated PDF (a topic
+    called "Fundamentals of ANNs" matched the word "fundamentals" in a white paper)."""
+    from app.services.rag.vector_store import vector_store
+    visible = set(doc_ids or [])
+    known = (topic_docs or {}).get(t) or _topic_sources(t)
+    sources = [d for d in known if not visible or d in visible]
+    try:
+        if known and not sources:
+            found = []      # its notes are only in the student's browser: never borrow another document
+        elif sources:
+            found = vector_store.query(t, top_k=2, doc_ids=sources)
+            if not found:   # topic name not in the text (e.g. a generated name): use the document's start
+                from app.db.storage import storage
+                found = [c for c in storage.get_document_chunks(sources[0])
+                         if (c.metadata or {}).get("section") != "Contents"][:2]
+        elif doc_ids:
+            # Source unknown: accept only a passage that contains most of the topic's words
+            found = vector_store.query(t, top_k=2, doc_ids=doc_ids, min_coverage=0.75)
+            if len({c.doc_id for c in found}) > 1:
+                found = [c for c in found if c.doc_id == found[0].doc_id]
+        else:
+            found = []
+    except Exception:
+        found = []
+    quoted = "" if found or not known else _topic_quiz_passages(t)
+    return found, quoted
+
+
+def _recent_results(student_id: str, topic: str, last: int = 4):
+    """(wrong, total) over the student's last few answers on this topic."""
+    try:
+        from app.db.storage import storage
+        subs = sorted((r for r in storage.submissions.values() if r.student_id == student_id),
+                      key=lambda r: r.graded_at, reverse=True)
+        outcomes = []
+        for r in subs:
+            for q in r.question_results:
+                if q.topic == topic:
+                    outcomes.append(bool(q.is_correct))
+                    if len(outcomes) >= last:
+                        return outcomes.count(False), len(outcomes)
+        return outcomes.count(False), len(outcomes)
+    except Exception:
+        return 0, 0
+
+
+def topic_reason(student_id: str, rec) -> str:
+    """Why this topic is in the plan, in plain words."""
+    wrong, total = _recent_results(student_id, rec.topic)
+    pct = round(rec.mastery_score * 100)
+    if total:
+        lead = f"You got {wrong} of your last {total} question{'s' if total != 1 else ''} on this wrong"
+    elif rec.attempts_count:
+        lead = (f"You got {rec.attempts_count - rec.correct_count} of {rec.attempts_count} "
+                f"question{'s' if rec.attempts_count != 1 else ''} on this wrong")
+    else:
+        lead = "This is one of your least-practised topics"
+    return f"{lead}; mastery is {pct}%."
+
+
 def notes_flashcards(topics: List[str], doc_ids: Optional[List[str]],
                      topic_docs: Optional[Dict[str, List[str]]] = None) -> List[Flashcard]:
     """Flashcards for weak topics, written from the student's own notes.
@@ -123,34 +186,13 @@ def notes_flashcards(topics: List[str], doc_ids: Optional[List[str]],
     from app.services.rag.vector_store import vector_store
     from app.services.llm import generate_json, llm_available
 
-    visible = set(doc_ids or [])
     passages = {}
     for t in topics[:3]:
-        known = (topic_docs or {}).get(t) or _topic_sources(t)
-        sources = [d for d in known if not visible or d in visible]
-        try:
-            if known and not sources:
-                found = []      # its notes are only in the student's browser: never borrow another document
-            elif sources:
-                found = vector_store.query(t, top_k=2, doc_ids=sources)
-                if not found:   # topic name not in the text (e.g. a generated name): use the document's start
-                    from app.db.storage import storage
-                    found = storage.get_document_chunks(sources[0])[:2]
-            elif doc_ids:
-                # Source unknown: accept only a passage that contains most of the topic's words
-                found = vector_store.query(t, top_k=2, doc_ids=doc_ids, min_coverage=0.75)
-                if len({c.doc_id for c in found}) > 1:
-                    found = [c for c in found if c.doc_id == found[0].doc_id]
-            else:
-                found = []
-        except Exception:
-            found = []
+        found, quoted = _find_topic_notes(t, doc_ids, topic_docs)
         if found:
             passages[t] = "\n".join(c.content[:1200] for c in found)
-        elif known:
-            quoted = _topic_quiz_passages(t)
-            if quoted:
-                passages[t] = quoted
+        elif quoted:
+            passages[t] = quoted
 
     cards: List[Flashcard] = []
     if passages and llm_available():
@@ -206,6 +248,22 @@ def build_personalized_study_plan(student_profile: StudentMasteryReport,
             encouragement_note="Take a quiz in Quiz Studio first. Your plan is built from the topics you find hardest.",
         )
 
+    from app.services.evidence import best_passage, section_at
+    records = {r.topic: r for r in student_profile.topic_breakdown}
+    topic_docs = {r.topic: list(r.doc_ids or []) for r in student_profile.topic_breakdown}
+    notes = {}
+    for topic in weak_topics[:3]:
+        found, quoted = _find_topic_notes(topic, doc_ids, topic_docs)
+        if found:
+            c = found[0]
+            sec = (c.metadata or {}).get("section")
+            passage = best_passage(c.content, topic, "") or None
+            sec = section_at(c.content, passage or "", None if sec == "Contents" else sec)
+            notes[topic] = {"source_doc_id": c.doc_id, "source_doc": c.doc_name,
+                            "source_section": sec, "source_passage": passage}
+        elif quoted:
+            notes[topic] = {"source_passage": best_passage(quoted, topic, "") or None}
+
     tasks = []
     day = 1
     
@@ -221,7 +279,9 @@ def build_personalized_study_plan(student_profile: StudentMasteryReport,
             title=f"Master Core Concept: {topic}",
             description=f"Read course notes on {topic}. Pay special attention to definitions, assumptions, and derivation steps.",
             duration_minutes=25,
-            completed=False
+            completed=False,
+            reason=topic_reason(student_profile.student_id, records[topic]) if topic in records else None,
+            **notes.get(topic, {}),
         ))
         
         tasks.append(StudyTask(
@@ -249,7 +309,6 @@ def build_personalized_study_plan(student_profile: StudentMasteryReport,
     tasks = [t for t in tasks if t.day_number <= plan_days]   # the plan is a 7-day sprint
 
     # Compile recommended flashcards
-    topic_docs = {r.topic: list(r.doc_ids or []) for r in student_profile.topic_breakdown}
     flashcards = notes_flashcards(weak_topics, doc_ids, topic_docs)
         
     plan = PersonalizedStudyPlan(

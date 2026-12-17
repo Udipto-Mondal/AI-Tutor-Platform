@@ -325,3 +325,72 @@ def test_label_sections_from_document_headings():
     label_sections(chunks, ["Vision", "Technical Details", "Team Member Section"])
     got = [c.metadata.get("section") for c in chunks]
     assert got == ["Contents", None, "Vision", "Vision", "Technical Details", "Team Member Section"]
+
+
+# ── proposal gaps: source passage, weak-topic focus, "why" lines, Word/PowerPoint ──
+
+def test_best_passage_picks_the_matching_sentences():
+    from app.services.evidence import best_passage
+    text = ("Plants need water. Chlorophyll absorbs red and blue light. "
+            "This energy splits water molecules. Roots anchor the plant. Leaves are green.")
+    got = best_passage(text, "Which colours of light does chlorophyll absorb?", "Red and blue light")
+    assert "Chlorophyll absorbs red and blue light" in got
+    assert "Roots anchor" not in got
+
+
+def test_check_step_drops_answers_not_in_notes():
+    from app.models.schemas import QuizQuestion, QuestionType, DifficultyLevel
+    from app.services.rag.quiz_agent import check_grounding
+
+    def q(i, ans):
+        return QuizQuestion(id=f"g{i}", question_type=QuestionType.SHORT_ANSWER, topic="t",
+                            difficulty=DifficultyLevel.MEDIUM, question_text="?", expected_answer=ans,
+                            explanation="", source_text="Ohm's law says voltage equals current times resistance in a circuit.")
+    good = [q(i, "Voltage equals current times resistance.") for i in range(3)]
+    bad = q(9, "Photosynthesis converts sunlight into glucose inside chloroplasts.")
+    kept = check_grounding(good + [bad])
+    assert bad not in kept and len(kept) == 3
+
+
+def test_weak_topics_for_quiz_plan(monkeypatch):
+    from app.db.storage import storage
+    from app.models.schemas import TopicMasteryRecord
+    from app.services.rag.quiz_agent import weak_topics_for
+    monkeypatch.setitem(storage.student_mastery, "u_weak", {
+        "Ohm's law": TopicMasteryRecord(topic="Ohm's law", mastery_score=0.2, attempts_count=3, correct_count=0,
+                                        predicted_weak_risk=0.8, status="Needs Remediation", doc_ids=["d1"]),
+        "Series": TopicMasteryRecord(topic="Series", mastery_score=0.9, attempts_count=3, correct_count=3,
+                                     predicted_weak_risk=0.1, status="Mastered", doc_ids=["d1"]),
+        "Other doc": TopicMasteryRecord(topic="Other doc", mastery_score=0.1, attempts_count=2, correct_count=0,
+                                        predicted_weak_risk=0.9, status="Needs Remediation", doc_ids=["d2"]),
+    })
+    assert weak_topics_for("u_weak", ["d1"]) == ["Ohm's law"]
+    assert weak_topics_for(None, ["d1"]) == []
+
+
+def test_study_plan_reason_counts_recent_answers():
+    from app.models.schemas import TopicMasteryRecord
+    from app.services.ml.study_plan import topic_reason
+    rec = TopicMasteryRecord(topic="Nothing yet", mastery_score=0.25, attempts_count=4, correct_count=1,
+                             predicted_weak_risk=0.75, status="Needs Remediation")
+    assert topic_reason("u_nobody", rec) == "You got 3 of 4 questions on this wrong; mastery is 25%."
+
+
+def test_pptx_and_docx_are_read(tmp_path):
+    import pytest
+    pptx = pytest.importorskip("pptx")
+    import docx
+    from app.services.rag.ingestion import ingest_document
+    prs = pptx.Presentation()
+    s = prs.slides.add_slide(prs.slide_layouts[1])
+    s.shapes.title.text = "Ohm's Law"
+    s.placeholders[1].text = "Voltage equals current times resistance"
+    prs.save(tmp_path / "c.pptx")
+    d = docx.Document()
+    d.add_heading("Respiration", 1)
+    d.add_paragraph("Cells release energy from glucose using oxygen.")
+    d.save(tmp_path / "b.docx")
+    info, chunks = ingest_document(tmp_path / "c.pptx")
+    assert "Ohm's Law" in info.topics_covered and "Voltage equals current" in chunks[0].content
+    info, chunks = ingest_document(tmp_path / "b.docx")
+    assert chunks[0].metadata.get("section") == "Respiration"

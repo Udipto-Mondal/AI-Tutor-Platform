@@ -15,7 +15,7 @@ import MathText from './MathText';
 import { loadMastery } from '../utils/masteryCopy';
 
 
-export default function StudyPlanView({ onStartQuizWithTopic, onOpenHandwritingLab }) {
+export default function StudyPlanView({ onStartQuizWithTopic, onOpenHandwritingLab, onOpenNotes }) {
   const [studyPlan, setStudyPlan] = useState(null);
   const [loading, setLoading] = useState(true);
   const [activeFlippedCards, setActiveFlippedCards] = useState({});
@@ -195,6 +195,30 @@ export default function StudyPlanView({ onStartQuizWithTopic, onOpenHandwritingL
                   <p className="text-xs text-slate-400 leading-relaxed">
                     {task.description}
                   </p>
+
+                  {task.reason && (
+                    <p className="text-[11px] text-amber-300 font-medium">Why: {task.reason}</p>
+                  )}
+
+                  {task.source_passage && (
+                    <div className="p-2 rounded-lg bg-emerald-950/30 border border-emerald-500/25 text-[11px] space-y-1">
+                      <span className="text-[10px] text-emerald-300 font-semibold block">
+                        Read in your notes{task.source_doc ? `: ${task.source_doc.replace(/\.(pdf|md|txt|docx?|pptx)$/i, '')}` : ''}{task.source_section ? ` › ${task.source_section}` : ''}
+                      </span>
+                      <blockquote className="text-slate-300 italic border-l-2 border-emerald-500/50 pl-2 leading-relaxed">
+                        {task.source_passage}
+                      </blockquote>
+                      {task.source_doc_id && onOpenNotes && (
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); onOpenNotes(task.source_doc_id, task.source_section || task.topic); }}
+                          className="text-[10.5px] font-semibold text-emerald-300 hover:text-emerald-200 underline underline-offset-2"
+                        >
+                          Open this part of my notes →
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-2 pt-1">
                     <span className="text-[10.5px] px-2.5 py-0.5 rounded-full font-medium bg-blue-950/60 text-blue-300 border border-blue-800">

@@ -92,8 +92,8 @@ function DeleteModal({ doc, onConfirm, onCancel }) {
 }
 
 /* ─── Chunk Inspector Modal ──────────────── */
-function ChunksModal({ doc, chunks, onClose, onStartQuiz }) {
-  const [filterQuery, setFilterQuery] = useState('');
+function ChunksModal({ doc, chunks, onClose, onStartQuiz, initialFilter = '' }) {
+  const [filterQuery, setFilterQuery] = useState(initialFilter);
   const [viewMode, setViewMode] = useState('formatted'); // 'formatted' | 'json'
   const [copiedIdx, setCopiedIdx] = useState(null);
 
@@ -321,7 +321,7 @@ function ChunksModal({ doc, chunks, onClose, onStartQuiz }) {
 }
 
 /* ─── Main Component ────────────────────────────────────── */
-export default function KnowledgeVault({ documents = [], setDocuments, onStartQuizWithDoc }) {
+export default function KnowledgeVault({ documents = [], setDocuments, onStartQuizWithDoc, inspectRequest, onInspectHandled }) {
   const [loading,     setLoading]     = useState(false);
   const [uploading,   setUploading]   = useState(false);
   const [uploadPct,   setUploadPct]   = useState(0);
@@ -418,6 +418,18 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
   useEffect(() => {
     fetchDocs();
   }, []);
+
+  // "Open this part of my notes" from the Study Plan: open the Inspector on that section
+  const [inspectFilter, setInspectFilter] = useState('');
+  useEffect(() => {
+    if (!inspectRequest || !synced) return;
+    const doc = documents.find(d => d.id === inspectRequest.docId);
+    if (doc) {
+      setInspectFilter(inspectRequest.query || '');
+      openChunks(doc);
+    }
+    if (onInspectHandled) onInspectHandled();
+  }, [inspectRequest, synced]);
 
   /* ── upload handler with guaranteed local persistence & authentic text extraction ── */
   const doUpload = async (file) => {
@@ -854,7 +866,7 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
               Your <span className="gradient-text-primary">Knowledge Vault</span>
             </h1>
             <p className="text-slate-400 text-xs sm:text-sm leading-relaxed">
-              Upload PDF textbooks, lecture slides, or markdown notes. Our engine chunks, indexes,
+              Upload PDF textbooks, PowerPoint slides, Word documents or markdown notes. Our engine chunks, indexes,
               and indexes them (section-aware chunks, BM25 search) for personalized, topic-specific quizzes.
             </p>
 
@@ -890,7 +902,7 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
                   ref={fileInputRef}
                   type="file"
                   className="hidden"
-                  accept=".pdf,.txt,.md,.markdown"
+                  accept=".pdf,.txt,.md,.markdown,.docx,.pptx"
                   onChange={e => doUpload(e.target.files?.[0])}
                   disabled={uploading}
                 />
@@ -899,6 +911,8 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
                 <span className="px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-300">PDF</span>
                 <span className="px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-300">MD</span>
                 <span className="px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-300">TXT</span>
+                <span className="px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-300">DOCX</span>
+                <span className="px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-300">PPTX</span>
               </div>
             </div>
           </div>
@@ -1065,8 +1079,9 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
         <ChunksModal
           doc={inspectDoc}
           chunks={chunks}
-          onClose={() => { setChunks(null); setInspectDoc(null); }}
+          onClose={() => { setChunks(null); setInspectDoc(null); setInspectFilter(''); }}
           onStartQuiz={onStartQuizWithDoc}
+          initialFilter={inspectFilter}
         />
       )}
 

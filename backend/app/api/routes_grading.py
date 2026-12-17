@@ -15,6 +15,7 @@ from app.models.schemas import (
 from app.services.vision.ocr_grader import grade_handwritten_submission, grade_mcq_or_short_answer
 from app.services.ml.knowledge_tracing import knowledge_tracer
 from app.db.storage import storage
+from app.services.evidence import evidence_for
 from app.core.logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -78,6 +79,8 @@ def submit_and_grade_quiz(submission: QuizSubmissionRequest, request: Request):
         else:
             res = grade_mcq_or_short_answer(q, ans.selected_option, ans.text_answer)
             
+        ev = evidence_for(q, storage)
+        res.source_passage, res.source_doc, res.source_section = ev["passage"], ev["doc_name"], ev["section"]
         results.append(res)
         total_earned += res.score
         if not res.is_correct or res.score < 0.6:

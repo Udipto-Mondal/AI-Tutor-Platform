@@ -18,7 +18,8 @@ router = APIRouter(prefix="/quiz", tags=["Quiz Generation Agent"])
 def generate_quiz(request: QuizGenerationRequest, http: Request):
     """Generate an adaptive multi-format quiz grounded in indexed study notes."""
     try:
-        quiz = create_quiz(request, allowed_doc_ids=visible_doc_ids(current_user(http)))
+        user = current_user(http)
+        quiz = create_quiz(request, allowed_doc_ids=visible_doc_ids(user), student_id=user)
         storage.save_quiz(quiz)
         logger.info("Generated quiz '%s' (%d questions, difficulty=%s)", quiz.id, len(quiz.questions), request.difficulty.value)
         return quiz

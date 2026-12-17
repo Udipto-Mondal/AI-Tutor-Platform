@@ -16,6 +16,7 @@ export default function App() {
   const [selectedDocId, setSelectedDocId] = useState(null);
   const [tutorOpen,     setTutorOpen]     = useState(false);
   const [autoStartQuiz, setAutoStartQuiz] = useState(false);   // set by a document's "Quiz" button
+  const [inspectRequest, setInspectRequest] = useState(null);  // { docId, query } from the Study Plan
 
   const handleStartQuizWithDoc = (docId) => {
     setSelectedDocId(docId);
@@ -45,6 +46,8 @@ export default function App() {
             documents={documents}
             setDocuments={setDocuments}
             onStartQuizWithDoc={handleStartQuizWithDoc} 
+            inspectRequest={inspectRequest}
+            onInspectHandled={() => setInspectRequest(null)}
           />
         )}
 
@@ -89,6 +92,7 @@ export default function App() {
           <StudyPlanView
             onStartQuizWithTopic={handleStartQuizWithTopic}
             onOpenHandwritingLab={() => setActiveTab('canvas')}
+            onOpenNotes={(docId, query) => { setInspectRequest({ docId, query }); setActiveTab('vault'); }}
           />
         )}
 

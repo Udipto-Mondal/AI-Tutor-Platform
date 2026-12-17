@@ -112,56 +112,122 @@ def evaluate_weak_topic_model():
     return {
         "production_metrics": metrics,
         "all_model_comparison": metadata["all_results"],
+        "leakage_check": leakage_ablation(metadata),
         "failure_cases": failure_cases,
     }
 
 
-def evaluate_rag_retrieval():
-    """Benchmark Top-5 retrieval hit rate across sample material queries."""
-    doc_ids = []
-    for fname in ["deep_learning_neural_networks.md", "data_structures_algorithms.md"]:
-        fpath = settings.SAMPLE_MATERIALS_DIR / fname
-        if fpath.exists():
-            doc_info, chunks = ingest_document(fpath, filename=fname)
-            vector_store.add_chunks(chunks)
-            doc_ids.append(doc_info.id)
+def leakage_ablation(metadata):
+    """Retrain the best model type without `is_correct`.
 
-    benchmark_queries = [
-        ("vanishing gradient sigmoid derivative", "sigmoid"),
-        ("backpropagation chain rule partial derivative", "chain rule"),
-        ("convolutional layer output spatial dimension padding stride", "padding"),
-        ("adam optimizer momentum rmsprop", "adam"),
-        ("binary search time complexity O(log n)", "binary search"),
-        ("dynamic programming memoization overlapping subproblems", "memoization"),
-        # Intentionally tough phrasing / conceptual synonym query to test failure behavior
-        ("why deep nets forget early layer updates during training", "vanishing"),
+    The synthetic label (needs_remediation) is partly defined from the current answer's
+    correctness, so the headline AUC is optimistic. This reports how much of it is left when
+    the model cannot see that answer: a fairer estimate of predicting weakness before it shows.
+    """
+    from sklearn.compose import ColumnTransformer
+    from sklearn.ensemble import HistGradientBoostingClassifier
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+    train = pd.read_csv(settings.DATA_DIR / "ml_data" / "student_interactions_train.csv")
+    test = pd.read_csv(settings.DATA_DIR / "ml_data" / "student_interactions_test.csv")
+    numeric = [c for c in metadata["features"]["numeric"] if c != "is_correct"]
+    cat = metadata["features"]["categorical"]
+    pipe = Pipeline([
+        ("prep", ColumnTransformer([("num", StandardScaler(), numeric),
+                                    ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), cat)])),
+        ("clf", HistGradientBoostingClassifier(max_iter=150, learning_rate=0.08, max_depth=6, random_state=42)),
+    ])
+    pipe.fit(train[numeric + cat], train["needs_remediation"])
+    prob = pipe.predict_proba(test[numeric + cat])[:, 1]
+    return {
+        "features_removed": ["is_correct"],
+        "roc_auc_without_is_correct": round(float(roc_auc_score(test["needs_remediation"], prob)), 4),
+        "f1_without_is_correct": round(float(f1_score(test["needs_remediation"], (prob >= 0.5).astype(int))), 4),
+        "data_note": "Training data is synthetic (mlops/generate_student_data.py), not ASSISTments.",
+    }
+
+
+def evaluate_rag_retrieval():
+    """Top-5 retrieval hit rate of the live retriever (BM25 over section-aware chunks).
+
+    Each query is asked against ONE document, as the app does (the student picks a document),
+    and counts as a hit when a top-5 chunk contains the expected phrase. Queries are written in
+    the student's own words, not copied from the notes; the last few are deliberate paraphrases
+    with no shared keywords, to show where lexical retrieval fails.
+    """
+    from app.db.storage import storage
+
+    def load(fname):
+        fpath = settings.SAMPLE_MATERIALS_DIR / fname
+        doc_info, chunks = ingest_document(fpath, filename=fname)
+        vector_store.add_chunks(chunks)
+        return doc_info.id
+
+    dl, dsa = load("deep_learning_neural_networks.md"), load("data_structures_algorithms.md")
+    white = next((d.id for d in storage.documents.values() if d.filename == "WhitePaper.pdf"), None)
+
+    benchmark = [
+        (dl, "why does sigmoid make gradients vanish", "sigmoid"),
+        (dl, "chain rule for the weight gradient in backprop", "chain rule"),
+        (dl, "output size of a conv layer with padding and stride", "padding"),
+        (dl, "adam optimizer momentum and rmsprop", "adam"),
+        (dl, "what does dropout do during training", "dropout"),
+        (dl, "relu activation advantages", "relu"),
+        (dsa, "binary search running time", "binary search"),
+        (dsa, "memoization and overlapping subproblems", "memoization"),
+        (dsa, "big o notation of an algorithm", "big-o"),
+        (dsa, "graph traversal breadth first", "bfs"),
+    ]
+    if white:
+        benchmark += [
+            (white, "how are fake duplicate identities (sybil attacks) stopped", "sybil"),
+            (white, "zero knowledge proof of uniqueness", "zero-knowledge"),
+            (white, "where is the face embedding computed", "edge"),
+            (white, "threat model for a compromised phone", "device compromise"),
+            (white, "rollout phases of deployment", "phase 1"),
+            (white, "how the project earns money", "revenue"),
+        ]
+    paraphrases = [
+        (dl, "why deep nets forget early layer updates during training", "vanishing"),
+        (dsa, "splitting a sorted list in half repeatedly to find an item", "binary search"),
     ]
 
-    hits = 0
-    latencies_ms = []
-    failure_examples = []
+    top1 = {"hits": 0}
 
-    for query, expected_kw in benchmark_queries:
-        t0 = time.perf_counter()
-        results = vector_store.query(query, top_k=5, doc_ids=doc_ids if len(doc_ids) == 1 else None)
-        latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-        matched = any(expected_kw in c.content.lower() for c in results)
-        if matched:
-            hits += 1
-        else:
-            failure_examples.append({
-                "query": query,
-                "expected_keyword": expected_kw,
-                "top_returned_snippets": [c.content[:100] for c in results[:2]],
-                "reason": "Hashed BoW 128-d embedding cannot resolve conceptual paraphrase without exact lexical overlap.",
-            })
+    def run(items):
+        hits, lat, fails = 0, [], []
+        for doc_id, query, kw in items:
+            t0 = time.perf_counter()
+            results = vector_store.query(query, top_k=5, doc_ids=[doc_id])
+            lat.append((time.perf_counter() - t0) * 1000.0)
+            if results and kw in results[0].content.lower() and items is benchmark:
+                top1["hits"] += 1
+            if any(kw in c.content.lower() for c in results):
+                hits += 1
+            else:
+                fails.append({"query": query, "expected_keyword": kw,
+                              "top_returned_snippets": [c.content[:100] for c in results[:2]]})
+        return hits, lat, fails
 
+    hits, lat, fails = run(benchmark)
+    p_hits, p_lat, p_fails = run(paraphrases)
+    for f in fails + p_fails:
+        f["reason"] = ("BM25 matches words, not meaning: a question phrased with none of the notes' "
+                       "words cannot find the passage. Dense embeddings (sentence-transformers) would help here.")
     return {
-        "total_queries": len(benchmark_queries),
+        "retriever": "Okapi BM25 (k1=1.4, b=0.75), stemmed terms, section-aware chunks (chunker v3)",
+        "total_queries": len(benchmark),
         "top_5_hits": hits,
-        "top_5_hit_rate": round(hits / len(benchmark_queries), 4),
-        "avg_query_latency_ms": round(sum(latencies_ms) / len(latencies_ms), 2),
-        "failure_cases": failure_examples,
+        "top_5_hit_rate": round(hits / len(benchmark), 4),
+        "top_1_hit_rate": round(top1["hits"] / len(benchmark), 4),
+        "chunks_per_document": {name: len(storage.get_document_chunks(d)) if storage.get_document(d) else
+                                len([c for c in vector_store.in_memory_chunks.values() if c.doc_id == d])
+                                for name, d in (("deep_learning", dl), ("dsa", dsa), ("white_paper", white)) if d},
+        "paraphrase_queries": len(paraphrases),
+        "paraphrase_top_5_hits": p_hits,
+        "avg_query_latency_ms": round(sum(lat + p_lat) / len(lat + p_lat), 2),
+        "failure_cases": fails + p_fails,
     }
 
 
@@ -206,7 +272,9 @@ def evaluate_handwriting_vision():
             "score": res_blank.score,
             "is_correct": res_blank.is_correct,
             "extracted_text": res_blank.extracted_text,
-            "note": "Without GEMINI_API_KEY, OCR falls back to question-keyword heuristic; blank images still get non-zero baseline from CNN initialization unless stroke density gating rejects empty canvas.",
+            "note": "Blank pages are rejected by an ink-ratio check and score 0. The drawn case is marked from the "
+                    "student's typed transcription here (no GEMINI_API_KEY in the evaluation run); on the live site "
+                    "Gemini's vision model reads the photo. The PyTorch CNN is not trained, so it is not used for reading.",
         },
     }
 

@@ -137,6 +137,11 @@ export async function extractDocumentContent(file) {
     }
   }
 
+  // Word and PowerPoint files are zip archives: the server reads their text.
+  if (['docx', 'pptx'].includes(ext)) {
+    throw new Error(`${ext.toUpperCase()} text is read on the server`);
+  }
+
   // Fallback for other files
   const fallbackText = await file.text().catch(() => '');
   const sanitizedFallback = sanitizeExtractedText(fallbackText);

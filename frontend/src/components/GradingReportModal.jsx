@@ -193,6 +193,18 @@ export default function GradingReportModal({ report, onClose, onNavigateToStudyP
                  <MathText text={q.feedback} />
               </p>
 
+              {/* Where the answer is in the student's notes */}
+              {q.source_passage && (
+                <div className="p-2.5 rounded-lg bg-emerald-950/30 border border-emerald-500/25 text-xs">
+                  <span className="text-[10px] text-emerald-300 block mb-1 font-semibold">
+                    From your notes{q.source_doc ? ` · ${q.source_doc.replace(/\.(pdf|md|txt|docx?|pptx)$/i, '')}` : ''}{q.source_section ? ` › ${q.source_section}` : ''}
+                  </span>
+                  <blockquote className="text-slate-200 leading-relaxed border-l-2 border-emerald-500/50 pl-2.5 italic">
+                    <MathText text={q.source_passage} />
+                  </blockquote>
+                </div>
+              )}
+
               {/* Remedial tip */}
               {q.remedial_tip && (
                 <p className="text-[11px] text-amber-300 font-medium">

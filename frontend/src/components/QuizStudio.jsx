@@ -315,9 +315,10 @@ export default function QuizStudio({
           setTimeRemaining(limitSeconds);
           setTimerKey((k) => k + 1);
           setLoading(false);
-          setToastMsg(data.questions.length < count
+          const focusNote = data.weak_focus?.length ? ` Extra focus on your weak topics: ${data.weak_focus.join(', ')}.` : '';
+          setToastMsg((data.questions.length < count
             ? `Your notes had enough material for ${data.questions.length} different questions.`
-            : `Generated fresh assessment with ${data.questions.length} adaptive questions.`);
+            : `Generated fresh assessment with ${data.questions.length} adaptive questions.`) + focusNote);
           return;
         }
       }

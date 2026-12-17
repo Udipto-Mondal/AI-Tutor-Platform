@@ -72,6 +72,7 @@ class Quiz(BaseModel):
     topics: List[str]
     questions: List[QuizQuestion]
     time_limit_minutes: int = 15
+    weak_focus: List[str] = []   # the student's weak topics this quiz gives extra attention to
 
 class QuizGenerationRequest(BaseModel):
     doc_ids: Optional[List[str]] = None
@@ -113,6 +114,10 @@ class QuestionGradeResult(BaseModel):
     rubric_breakdown: Optional[List[Dict[str, Any]]] = None
     misconceptions_detected: List[str] = []
     remedial_tip: Optional[str] = None
+    # Where the answer comes from in the student's notes (shown with the feedback)
+    source_passage: Optional[str] = None
+    source_doc: Optional[str] = None
+    source_section: Optional[str] = None
 
 class QuizGradeReport(BaseModel):
     submission_id: str
@@ -163,6 +168,11 @@ class StudyTask(BaseModel):
     description: str
     duration_minutes: int
     completed: bool = False
+    reason: Optional[str] = None            # why this topic is in the plan ("You got 3 of your last 4 wrong…")
+    source_doc_id: Optional[str] = None     # the part of the student's notes to read
+    source_doc: Optional[str] = None
+    source_section: Optional[str] = None
+    source_passage: Optional[str] = None
 
 class PersonalizedStudyPlan(BaseModel):
     plan_id: str

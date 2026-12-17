@@ -125,6 +125,9 @@ def _llm_questions(chunks: List[DocumentChunk], request: QuizGenerationRequest, 
     topic_hint = (request.topics or [""])[0]
     if topic_hint.strip().lower() in ALL_TOPICS_LABELS:
         topic_hint = ""
+    weak = getattr(request, "_weak_focus", []) or []
+    weak_rule = (f' The student is weak on: {", ".join(chr(34) + w + chr(34) for w in weak)}. '
+                 "Make about half of the questions about those topics." if weak and not topic_hint else "")
     avoid_text = "\n".join(f"- {q.question_text}" for q in avoid) or "(none)"
     level = {"easy": "recall of key facts and definitions",
              "medium": "understanding: explain why/how, compare, apply a rule to a simple case",
@@ -132,7 +135,7 @@ def _llm_questions(chunks: List[DocumentChunk], request: QuizGenerationRequest, 
     data = generate_json(f"""You are an expert teacher writing an exam strictly from the student's notes below.
 Write {count} questions. Difficulty: {request.difficulty.value} ({level.get(request.difficulty.value, "")}).
 {hw_rule}
-Mix "mcq" and "short_answer" (about half each).{f' Focus on: "{topic_hint}".' if topic_hint else ' Cover different parts of the notes.'}
+Mix "mcq" and "short_answer" (about half each).{f' Focus on: "{topic_hint}".' if topic_hint else ' Cover different parts of the notes.'}{weak_rule}
 
 Rules:
 - Each question tests a DIFFERENT idea. Never ask the same thing twice in other words.
@@ -212,16 +215,52 @@ Reply ONLY with a JSON array of objects:
     return out
 
 
+def weak_topics_for(student_id: Optional[str], doc_ids: Optional[List[str]], limit: int = 3) -> List[str]:
+    """The student's weakest topics that were quizzed from these documents (the agent's Plan step)."""
+    if not student_id or not doc_ids:
+        return []
+    from app.db.storage import storage as _storage
+    recs = _storage.student_mastery.get(student_id, {}).values()
+    weak = [r for r in recs
+            if set(r.doc_ids or []) & set(doc_ids) and r.attempts_count > 0
+            and (r.status == "Needs Remediation" or r.mastery_score < 0.6)]
+    weak.sort(key=lambda r: r.mastery_score)
+    return [r.topic for r in weak[:limit]]
+
+
+def _grounded(q: QuizQuestion) -> bool:
+    """The agent's Check step: the model answer must come from the passage it cites."""
+    if not q.source_text or q.question_type == QuestionType.MCQ and not q.expected_answer:
+        return True
+    answer = q.expected_answer or ""
+    if q.question_type == QuestionType.MCQ and q.options:
+        answer = next((o.text for o in q.options if o.key == q.correct_option), answer)
+    want = set(content_words(answer))
+    if len(want) < 3:
+        return True                      # too short to judge (a number, a name)
+    have = set(content_words(q.source_text))
+    return len(want & have) / len(want) >= 0.2
+
+
+def check_grounding(questions: List[QuizQuestion]) -> List[QuizQuestion]:
+    """Drop questions whose answers are not in the notes, unless that would remove most of the quiz."""
+    kept = [q for q in questions if _grounded(q)]
+    dropped = len(questions) - len(kept)
+    if dropped:
+        print(f"[QuizAgent] Check step: {dropped} question(s) not supported by their notes passage")
+    return kept if len(kept) >= max(1, len(questions) // 2) else questions
+
+
 def generate_quiz_with_llm(chunks: List[DocumentChunk], request: QuizGenerationRequest) -> Optional[List[QuizQuestion]]:
     if not llm_available() or not chunks:
         return None
-    questions = _llm_questions(chunks, request, request.num_questions, [], request.include_handwritten)
+    questions = check_grounding(_llm_questions(chunks, request, request.num_questions, [], request.include_handwritten))
     if questions and len(questions) < request.num_questions:
         # Ask once more for the missing ones, listing what we already have so nothing repeats.
         has_hw = any(q.question_type == QuestionType.HANDWRITTEN_DERIVATION for q in questions)
         more = _llm_questions(chunks, request, request.num_questions - len(questions), questions,
                               request.include_handwritten and not has_hw)
-        questions += more
+        questions += check_grounding(more)
     if not questions:
         return None
     if len(questions) < request.num_questions:
@@ -856,7 +895,8 @@ def _section_chunks(topic: str, doc_chunks: List[DocumentChunk], limit: int = 6)
     return []
 
 
-def _retrieve_chunks(request: QuizGenerationRequest, allowed_doc_ids: Optional[List[str]] = None) -> List[DocumentChunk]:
+def _retrieve_chunks(request: QuizGenerationRequest, allowed_doc_ids: Optional[List[str]] = None,
+                     weak_focus: Optional[List[str]] = None) -> List[DocumentChunk]:
     """Chunks from the selected document(s), ranked by the chosen topic when there is one."""
     topic = (request.topics or [None])[0]
     specific_topic = topic and topic.strip().lower() not in ALL_TOPICS_LABELS
@@ -890,10 +930,19 @@ def _retrieve_chunks(request: QuizGenerationRequest, allowed_doc_ids: Optional[L
             if section or ranked:
                 seen = {c.id for c in section}
                 return (section + [c for c in ranked if c.id not in seen])[:6]
-        if len(doc_chunks) <= 8:
-            return doc_chunks
-        step = len(doc_chunks) / 8.0          # spread across the whole document
-        return [doc_chunks[int(i * step)] for i in range(8)]
+        body = [c for c in doc_chunks if not _is_toc(c)] or doc_chunks
+        focus: List[DocumentChunk] = []
+        for w in weak_focus or []:            # Plan step: extra passages for the student's weak topics
+            for c in vector_store.query(w, top_k=2, doc_ids=request.doc_ids):
+                if not _is_toc(c) and c.id not in {f.id for f in focus}:
+                    focus.append(c)
+        if len(body) <= 8:
+            rest = body
+        else:
+            step = len(body) / 8.0            # spread across the whole document
+            rest = [body[int(i * step)] for i in range(8)]
+        seen = {c.id for c in focus}
+        return (focus + [c for c in rest if c.id not in seen])[:10]
 
     if specific_topic:
         return vector_store.query(topic, top_k=6, doc_ids=allowed_doc_ids) if allowed_doc_ids != [] else []
@@ -923,8 +972,13 @@ def _shuffle_mcq_options(questions: List[QuizQuestion]) -> None:
                                    flags=re.IGNORECASE)
 
 
-def create_quiz(request: QuizGenerationRequest, allowed_doc_ids: Optional[List[str]] = None) -> Quiz:
-    chunks = _retrieve_chunks(request, allowed_doc_ids)
+def create_quiz(request: QuizGenerationRequest, allowed_doc_ids: Optional[List[str]] = None,
+                student_id: Optional[str] = None) -> Quiz:
+    topic = (request.topics or [None])[0]
+    all_topics = not topic or topic.strip().lower() in ALL_TOPICS_LABELS
+    weak_focus = weak_topics_for(student_id, request.doc_ids) if all_topics else []
+    chunks = _retrieve_chunks(request, allowed_doc_ids, weak_focus)
+    object.__setattr__(request, "_weak_focus", weak_focus)
     print(f"[QuizAgent] Retrieved {len(chunks)} chunks for doc_ids={request.doc_ids}, topics={request.topics}, "
           f"llm={'on' if llm_available() else 'off'}")
 
@@ -964,5 +1018,6 @@ def create_quiz(request: QuizGenerationRequest, allowed_doc_ids: Optional[List[s
         doc_ids=request.doc_ids or [],
         topics=topics_list,
         questions=generated_questions,
-        time_limit_minutes=max(5, len(generated_questions) * 3)
+        time_limit_minutes=max(5, len(generated_questions) * 3),
+        weak_focus=weak_focus,
     )

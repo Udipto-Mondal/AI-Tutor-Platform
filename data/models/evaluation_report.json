@@ -35,6 +35,14 @@
         "roc_auc": 0.9596826197940426
       }
     ],
+    "leakage_check": {
+      "features_removed": [
+        "is_correct"
+      ],
+      "roc_auc_without_is_correct": 0.9592,
+      "f1_without_is_correct": 0.9273,
+      "data_note": "Training data is synthetic (mlops/generate_student_data.py), not ASSISTments."
+    },
     "failure_cases": [
       {
         "type": "False Negative (Missed Weak Topic)",
@@ -63,29 +71,39 @@
     ]
   },
   "rag_retrieval_evaluation": {
-    "total_queries": 7,
-    "top_5_hits": 6,
-    "top_5_hit_rate": 0.8571,
-    "avg_query_latency_ms": 33.44,
+    "retriever": "Okapi BM25 (k1=1.4, b=0.75), stemmed terms, section-aware chunks (chunker v3)",
+    "total_queries": 16,
+    "top_5_hits": 16,
+    "top_5_hit_rate": 1.0,
+    "top_1_hit_rate": 0.9375,
+    "chunks_per_document": {
+      "deep_learning": 8,
+      "dsa": 4,
+      "white_paper": 21
+    },
+    "paraphrase_queries": 2,
+    "paraphrase_top_5_hits": 1,
+    "avg_query_latency_ms": 0.03,
     "failure_cases": [
       {
-        "query": "binary search time complexity O(log n)",
-        "expected_keyword": "binary search",
+        "query": "why deep nets forget early layer updates during training",
+        "expected_keyword": "vanishing",
         "top_returned_snippets": [
-          "is the application of the calculus **Chain Rule** to compute the gradient of the loss function with "
+          "## 5. Regularization Techniques\n- **L2 Regularization (Weight Decay)**: Adds $\\frac{\\lambda}{2} \\|W\\",
+          "# Deep Learning & Neural Networks: Comprehensive Study Notes\n\n## 1. Fundamentals of Artificial Neura"
         ],
-        "reason": "Hashed BoW 128-d embedding cannot resolve conceptual paraphrase without exact lexical overlap."
+        "reason": "BM25 matches words, not meaning: a question phrased with none of the notes' words cannot find the passage. Dense embeddings (sentence-transformers) would help here."
       }
     ]
   },
   "handwriting_vision_evaluation": {
-    "drawn_submission_score": 0.77,
-    "drawn_submission_passed": true,
+    "drawn_submission_score": 0.5,
+    "drawn_submission_passed": false,
     "blank_image_failure_case": {
-      "score": 0.77,
-      "is_correct": true,
-      "extracted_text": "dL/dw_ij = (dL/dz_j) * (dz_j/dw_ij) = delta_j * a_i^(l-1)",
-      "note": "Without GEMINI_API_KEY, OCR falls back to question-keyword heuristic; blank images still get non-zero baseline from CNN initialization unless stroke density gating rejects empty canvas."
+      "score": 0.0,
+      "is_correct": false,
+      "extracted_text": "",
+      "note": "Blank pages are rejected by an ink-ratio check and score 0. The drawn case is marked from the student's typed transcription here (no GEMINI_API_KEY in the evaluation run); on the live site Gemini's vision model reads the photo. The PyTorch CNN is not trained, so it is not used for reading."
     }
   }
 }

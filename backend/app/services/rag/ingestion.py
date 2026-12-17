@@ -35,14 +35,61 @@ def extract_text_from_file(filepath: Path) -> str:
         except Exception as e:
             print(f"Error reading PDF {filepath}: {e}")
             
-    elif ext in [".docx", ".doc"]:
+    elif ext == ".docx":
         try:
             import docx
             doc = docx.Document(str(filepath))
-            paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
+            paragraphs = []
+            for p in doc.paragraphs:
+                t = p.text.strip()
+                if not t:
+                    continue
+                style = (p.style.name if p.style is not None else "") or ""
+                if style.lower().startswith(("heading", "title")):
+                    t = f"# {t}"            # keep Word headings so chunks get their section
+                paragraphs.append(t)
+            for table in doc.tables:        # tables hold real content in many notes
+                for row in table.rows:
+                    cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                    if cells:
+                        paragraphs.append(" | ".join(dict.fromkeys(cells)))
             text = "\n\n".join(paragraphs)
         except Exception as e:
             print(f"Error reading Word document {filepath}: {e}")
+
+    elif ext == ".pptx":
+        try:
+            from pptx import Presentation
+            prs = Presentation(str(filepath))
+            slides = []
+            for i, slide in enumerate(prs.slides, start=1):
+                title = ""
+                if slide.shapes.title is not None and slide.shapes.title.has_text_frame:
+                    title = slide.shapes.title.text_frame.text.strip()
+                lines = []
+                for shape in slide.shapes:
+                    if shape == slide.shapes.title:
+                        continue
+                    if getattr(shape, "has_text_frame", False) and shape.has_text_frame:
+                        for para in shape.text_frame.paragraphs:
+                            t = "".join(r.text for r in para.runs).strip()
+                            if t:
+                                lines.append(t if t.endswith((".", "?", "!", ":")) else t + ".")
+                    elif getattr(shape, "has_table", False) and shape.has_table:
+                        for row in shape.table.rows:
+                            cells = [c.text.strip() for c in row.cells if c.text.strip()]
+                            if cells:
+                                lines.append(" | ".join(cells))
+                if slide.has_notes_slide:       # speaker notes often explain the slide
+                    notes = slide.notes_slide.notes_text_frame.text.strip() if slide.notes_slide.notes_text_frame else ""
+                    if notes:
+                        lines.append(notes)
+                if title or lines:
+                    head = f"# {title}" if title else f"# Slide {i}"
+                    slides.append(f"--- Page {i} ---\n{head}\n\n" + "\n".join(lines))
+            text = "\n\n".join(slides)
+        except Exception as e:
+            print(f"Error reading PowerPoint file {filepath}: {e}")
             
     else:
         # Fallback raw text attempt
