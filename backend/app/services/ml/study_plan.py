@@ -98,6 +98,21 @@ def _topic_sources(topic: str) -> List[str]:
         return []
 
 
+def _topic_quiz_passages(topic: str) -> str:
+    """The note passages that this topic's quiz questions were written from. Used when the
+    notes themselves are only in the student's browser (the server has no chunks for them)."""
+    try:
+        from app.db.storage import storage
+        texts: List[str] = []
+        for quiz in storage.quizzes.values():
+            for q in quiz.questions:
+                if q.topic == topic and q.source_text and q.source_text not in texts:
+                    texts.append(q.source_text)
+        return "\n".join(texts)[:2400]
+    except Exception:
+        return ""
+
+
 def notes_flashcards(topics: List[str], doc_ids: Optional[List[str]],
                      topic_docs: Optional[Dict[str, List[str]]] = None) -> List[Flashcard]:
     """Flashcards for weak topics, written from the student's own notes.
@@ -132,6 +147,10 @@ def notes_flashcards(topics: List[str], doc_ids: Optional[List[str]],
             found = []
         if found:
             passages[t] = "\n".join(c.content[:1200] for c in found)
+        elif known:
+            quoted = _topic_quiz_passages(t)
+            if quoted:
+                passages[t] = quoted
 
     cards: List[Flashcard] = []
     if passages and llm_available():
@@ -159,7 +178,14 @@ Reply ONLY with a JSON array: [{{"topic": "...", "front": "...", "back": "..."}}
     for t in topics:
         if t not in passages:
             cards.extend(generate_flashcards_for_topic(t))   # built-in cards for the sample topics
-    return cards
+    unique: List[Flashcard] = []
+    seen = set()
+    for c in cards:                                         # two topics can map to the same built-in cards
+        key = re.sub(r"\W+", " ", c.front_prompt.lower()).strip()
+        if key not in seen:
+            seen.add(key)
+            unique.append(c)
+    return unique
 
 
 def build_personalized_study_plan(student_profile: StudentMasteryReport,
@@ -183,7 +209,10 @@ def build_personalized_study_plan(student_profile: StudentMasteryReport,
     tasks = []
     day = 1
     
+    plan_days = 7
     for topic in weak_topics:
+        if day > plan_days:
+            break
         tasks.append(StudyTask(
             id=f"task_{uuid.uuid4().hex[:6]}",
             day_number=day,
@@ -217,9 +246,8 @@ def build_personalized_study_plan(student_profile: StudentMasteryReport,
             completed=False
         ))
         day += 3
-        if day > 7:
-            break
-            
+    tasks = [t for t in tasks if t.day_number <= plan_days]   # the plan is a 7-day sprint
+
     # Compile recommended flashcards
     topic_docs = {r.topic: list(r.doc_ids or []) for r in student_profile.topic_breakdown}
     flashcards = notes_flashcards(weak_topics, doc_ids, topic_docs)

@@ -177,3 +177,30 @@ def test_a_section_longer_than_a_chunk_keeps_its_name():
     text = "## Alpha\n\n" + " ".join(f"Alpha fact {i} is stated here." for i in range(60)) + "\n\n## Beta\n\nBeta is short."
     chunks = chunk_text(text, doc_id="doc_sec00002", doc_name="s.md", chunk_size=250, chunk_overlap=30)
     assert [c.metadata.get("section") for c in chunks] == ["Alpha", "Alpha", "Beta"]
+
+
+def test_study_plan_fits_in_seven_days_and_has_no_duplicate_cards():
+    recs = [TopicMasteryRecord(topic=t, mastery_score=0.2, attempts_count=1, correct_count=0, predicted_weak_risk=0.8,
+                               status="Needs Remediation") for t in ("Backpropagation chain rule",
+                                                                     "Backpropagation gradients", "Activation functions")]
+    profile = StudentMasteryReport(student_id="s", overall_proficiency=0.2, topic_breakdown=recs,
+                                   weak_topics=[r.topic for r in recs], recommended_focus="", learning_velocity=1)
+    plan = build_personalized_study_plan(profile, doc_ids=[])
+    assert max(t.day_number for t in plan.daily_schedule) <= 7
+    fronts = [c.front_prompt for c in plan.recommended_flashcards]
+    assert len(fronts) == len(set(fronts))
+
+
+def test_flashcards_fall_back_to_the_quiz_passages_for_browser_only_notes():
+    from app.models.schemas import Quiz, QuizQuestion, QuestionType, DifficultyLevel
+    q = QuizQuestion(id="q1", question_type=QuestionType.SHORT_ANSWER, topic="Forward pass basics",
+                     difficulty=DifficultyLevel.MEDIUM, question_text="What does the forward pass do?",
+                     expected_answer="", explanation="",
+                     source_text="The forward pass sends the input through every layer to produce the prediction.")
+    storage.quizzes["quiz_fc_test1"] = Quiz(id="quiz_fc_test1", title="t", created_at=datetime.now(timezone.utc),
+                                            doc_ids=["doc_browser_only"], topics=["Forward pass basics"], questions=[q])
+    try:
+        cards = notes_flashcards(["Forward pass basics"], [], {"Forward pass basics": ["doc_browser_only"]})
+        assert cards and "forward pass" in cards[0].back_solution.lower()
+    finally:
+        storage.quizzes.pop("quiz_fc_test1", None)
