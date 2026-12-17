@@ -835,7 +835,17 @@ def _section_chunks(topic: str, doc_chunks: List[DocumentChunk], limit: int = 6)
         if pos >= 0:
             m = re.search(r"(\d+)\.\s*$", text[max(0, pos - 8):pos])
             num = int(m.group(1)) if m else None
-        picked = [c]
+        start = c
+        if pos > 0:
+            # Drop the end of the previous section that shares this chunk.
+            m2 = re.search(re.escape(topic.strip()).replace(r"\ ", r"\s+"), c.content, flags=re.IGNORECASE)
+            if m2:
+                cut = m2.start()
+                head = re.search(r"\d+\.\s*$", c.content[max(0, cut - 8):cut])
+                if head:
+                    cut -= len(head.group(0))
+                start = c.model_copy(update={"content": c.content[cut:].strip()})
+        picked = [start]
         for nxt in ordered[i + 1:]:
             if nxt.doc_id != c.doc_id or len(picked) >= limit:
                 break

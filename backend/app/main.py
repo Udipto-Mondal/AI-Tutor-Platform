@@ -52,12 +52,23 @@ async def lifespan(app: FastAPI):
 
         threading.Thread(target=_train, name="startup-training", daemon=True).start()
     try:
+        from app.db.storage import storage
+        from app.services.rag.ingestion import backfill_sections
+        n = backfill_sections(storage)
+        if n:
+            logger.info("[%s] Added section labels to %d stored document(s).", settings.PROJECT_NAME, n)
+    except Exception as e:
+        logger.warning("[%s] Section labelling skipped: %s", settings.PROJECT_NAME, e)
+    try:
         await load_sample_materials()
         logger.info("[%s] Sample materials loaded successfully.", settings.PROJECT_NAME)
     except Exception as e:
         logger.warning("[%s] Sample materials auto-load notice: %s", settings.PROJECT_NAME, e)
     yield
     logger.info("[%s] Shutting down...", settings.PROJECT_NAME)
+    from app.db.remote_store import remote_store
+    if not remote_store.flush():
+        logger.warning("[%s] Some data had not reached the database at shutdown.", settings.PROJECT_NAME)
 
 app = FastAPI(
     title=settings.PROJECT_NAME,

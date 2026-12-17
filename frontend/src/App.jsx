@@ -15,9 +15,11 @@ export default function App() {
   const [documents,     setDocuments]     = useState(getStoredDocuments);
   const [selectedDocId, setSelectedDocId] = useState(null);
   const [tutorOpen,     setTutorOpen]     = useState(false);
+  const [autoStartQuiz, setAutoStartQuiz] = useState(false);   // set by a document's "Quiz" button
 
   const handleStartQuizWithDoc = (docId) => {
     setSelectedDocId(docId);
+    setAutoStartQuiz(true);
     setActiveTab('quiz');
   };
 
@@ -53,6 +55,8 @@ export default function App() {
             onSelectDocId={setSelectedDocId}
             onNavigateToStudyPlan={() => setActiveTab('study_plan')}
             onNavigateToRadar={() => setActiveTab('radar')}
+            autoStart={autoStartQuiz}
+            onAutoStartConsumed={() => setAutoStartQuiz(false)}
           />
         )}
 

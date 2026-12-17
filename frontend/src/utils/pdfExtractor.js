@@ -219,7 +219,10 @@ function extractChapters(text, isBangla) {
 
 /** Sections worth quizzing on (not the reference list or acknowledgements). */
 export function isStudyTopic(t) {
-  return isMeaningfulHeading(t) && !/^(?:references|bibliography|acknowledge?ments?)$/i.test(String(t).trim());
+  // Front/back matter is not something to be quizzed on (e.g. a white paper's "Team Member Section").
+  return isMeaningfulHeading(t)
+    && !/^(?:references|bibliography|acknowledge?ments?|(?:table of )?contents|appendix(?:\s+\w+)?|about the authors?)$/i.test(String(t).trim())
+    && !/\b(?:team members?|authors?|contributors?)\b(?:\s+(?:section|list|details?))?$/i.test(String(t).trim());
 }
 
 /**

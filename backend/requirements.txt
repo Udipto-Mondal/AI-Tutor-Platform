@@ -33,3 +33,6 @@ opencv-python-headless==5.0.0.93
 pytest==9.1.1
 pytest-asyncio==1.4.0
 python-dotenv==1.2.3
+
+# Optional persistence: set DATABASE_URL to a Postgres database (free Neon/Supabase) to keep data across restarts
+psycopg[binary]==3.3.10

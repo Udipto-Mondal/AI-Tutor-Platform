@@ -122,6 +122,9 @@ def ocr_document(doc_id: str, path: Path, reason: str = "") -> bool:
     vector_store.remove_chunks(doc_id)
     storage.replace_chunks(doc_id, chunks)
     doc.topics_covered = _concept_topics(text) or extract_topics_from_text(text)
+    from app.services.rag.ingestion import label_sections
+    if label_sections(chunks, doc.topics_covered):
+        storage.replace_chunks(doc_id, chunks)
     doc.text_source = "ocr"
     storage.save_document(doc, [])
     vector_store.add_chunks(chunks)

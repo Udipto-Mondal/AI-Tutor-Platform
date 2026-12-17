@@ -358,13 +358,78 @@ def rechunk_outdated_documents(storage) -> int:
     return changed
 
 
+def _is_contents_chunk(text: str) -> bool:
+    return text.count("....") >= 5
+
+
+def label_sections(chunks: List[DocumentChunk], topics: List[str]) -> int:
+    """Give chunks with no section label the document heading they fall under.
+
+    PDF text often loses its line breaks, so the chunker cannot see headings; the document's
+    topic list (its headings) can still be found in the text. Numbered headings ("6. Privacy ...")
+    are preferred so a heading word used in a sentence does not start a new section, and the
+    contents page is labelled "Contents" instead of taking the last heading it lists.
+    Returns how many chunks were labelled.
+    """
+    topics = [t.strip() for t in (topics or []) if t and len(t.strip()) >= 4]
+    if not topics or not chunks:
+        return 0
+    patterns = {t: re.compile(r"\s+".join(re.escape(w) for w in t.split()), re.IGNORECASE) for t in topics}
+    ordered = sorted(chunks, key=lambda c: c.chunk_index)
+    body = [c for c in ordered if not _is_contents_chunk(c.content)]
+    numbered = lambda text, m: re.search(r"(^|\s)[0-9\u09E6-\u09EF]+\.\s*$", text[max(0, m.start() - 6):m.start()])
+    need_number = any(numbered(c.content, m) for c in body for t in topics for m in patterns[t].finditer(c.content))
+    current, labelled = None, 0
+    for c in ordered:
+        if (c.metadata or {}).get("section"):
+            current = c.metadata["section"]
+            continue
+        if _is_contents_chunk(c.content):
+            c.metadata = {**(c.metadata or {}), "section": "Contents"}
+            labelled += 1
+            continue
+        hits = []
+        for t, pat in patterns.items():
+            for m in pat.finditer(c.content):
+                if not need_number or numbered(c.content, m):
+                    hits.append((m.start(), t))
+        hits.sort()
+        start_section = current
+        if hits:
+            if hits[0][0] < len(c.content) * 0.4:
+                start_section = hits[0][1]
+            current = hits[-1][1]
+        if start_section:
+            c.metadata = {**(c.metadata or {}), "section": start_section}
+            labelled += 1
+    return labelled
+
+
+def backfill_sections(storage) -> int:
+    """Label stored documents whose chunks have no sections at all. Returns how many documents changed."""
+    by_doc: Dict[str, List[DocumentChunk]] = {}
+    for c in storage.chunks.values():
+        by_doc.setdefault(c.doc_id, []).append(c)
+    changed = 0
+    for doc_id, chunks in by_doc.items():
+        doc = storage.get_document(doc_id)
+        if not doc or any((c.metadata or {}).get("section") for c in chunks):
+            continue
+        copies = [c.model_copy(deep=True) for c in chunks]
+        if label_sections(copies, doc.topics_covered):
+            storage.replace_chunks(doc_id, copies)
+            changed += 1
+    return changed
+
+
 def ingest_document(filepath: Path, filename: Optional[str] = None, doc_id: Optional[str] = None) -> Tuple[DocumentInfo, List[DocumentChunk]]:
     fname = filename or filepath.name
     doc_id = doc_id or f"doc_{uuid.uuid4().hex[:8]}"
     text = extract_text_from_file(filepath)
     topics = extract_topics_from_text(text)
     chunks = chunk_text(text, doc_id=doc_id, doc_name=fname)
-    
+    label_sections(chunks, topics)
+
     file_size = filepath.stat().st_size if filepath.exists() else len(text.encode("utf-8"))
     
     doc_info = DocumentInfo(

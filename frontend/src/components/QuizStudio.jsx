@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { 
-  Sparkles, 
+  Sparkles,
+  Zap,
   Clock, 
   CheckCircle2, 
   ChevronLeft, 
@@ -70,7 +71,9 @@ export default function QuizStudio({
   selectedDocId, 
   onSelectDocId, 
   onNavigateToStudyPlan, 
-  onNavigateToRadar 
+  onNavigateToRadar,
+  autoStart = false,
+  onAutoStartConsumed
 }) {
   const allDocs = documents.length > 0 ? documents : getStoredDocuments();
   const activeDoc = allDocs.find(d => d.id === selectedDocId) || allDocs[0] || null;
@@ -192,7 +195,16 @@ export default function QuizStudio({
 
       const nextTopic = tops[0] || 'Core Concepts';
       setSelectedTopic(nextTopic);
-      handleGenerateQuiz(activeDoc.filename, nextTopic, quizDifficulty, numQuestions, rec);
+      // Only start a quiz on its own when the student pressed "Quiz" on a document card;
+      // opening Quiz Studio from the menu or switching documents waits for "Start Quiz".
+      if (autoStart) {
+        if (onAutoStartConsumed) onAutoStartConsumed();
+        handleGenerateQuiz(activeDoc.filename, nextTopic, quizDifficulty, numQuestions, rec);
+      } else if (!quiz.questions.length || quiz.doc_ids?.[0] !== activeDoc.id) {
+        setQuiz((q) => ({ ...q, questions: [] }));
+        setGradingReport(null);
+        setAnswers({});
+      }
     };
 
     loadText();
@@ -229,6 +241,17 @@ export default function QuizStudio({
       console.error('Inline parse error:', err);
     } finally {
       setParsingFile(false);
+    }
+  };
+
+  // Changing topic, count or difficulty no longer starts a new quiz by itself (each one is a
+  // Gemini call). An unstarted quiz is cleared so the new settings apply on "Start Quiz".
+  const settingsChanged = () => {
+    const started = Object.values(answers).some(a => a?.selected_option || a?.text_answer || a?.handwritten_image_base64);
+    if (started) {
+      setToastMsg('Settings saved. Press "Start Custom Quiz" when you want a new quiz with them.');
+    } else if (quiz.questions.length) {
+      setQuiz((q) => ({ ...q, questions: [] }));
     }
   };
 
@@ -287,7 +310,7 @@ export default function QuizStudio({
         const data = await res.json();
         // A short document can give fewer questions than asked: still use them (never pad with unrelated ones)
         if (data && data.questions && data.questions.length > 0) {
-          setQuiz(data);
+          setQuiz({ ...data, topic_focus: topic, difficulty_level: diff });
           const limitSeconds = (data.time_limit_minutes || getStandardQuizMinutes(count)) * 60;
           setTimeRemaining(limitSeconds);
           setTimerKey((k) => k + 1);
@@ -313,7 +336,7 @@ export default function QuizStudio({
       geminiApiKey: GEMINI_CONFIGURED_KEY
     });
 
-    setQuiz(generated);
+    setQuiz({ ...generated, doc_ids: activeDoc ? [activeDoc.id] : [], topic_focus: topic, difficulty_level: diff });
     const finalSeconds = (generated.time_limit_minutes || getStandardQuizMinutes(count)) * 60;
     setTimeRemaining(finalSeconds);
     setTimerKey((k) => k + 1);
@@ -323,7 +346,7 @@ export default function QuizStudio({
 
   // Timer countdown: restarts cleanly on timerKey, quiz, or grading state change
   useEffect(() => {
-    if (!quiz || gradingReport) return;
+    if (!quiz || !quiz.questions.length || gradingReport) return;
     const timer = setInterval(() => {
       setTimeRemaining((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
@@ -407,6 +430,7 @@ export default function QuizStudio({
 
   const cleanDocName = cleanDocumentTitle(activeDoc?.filename);
   const cleanTopicName = cleanTopicString(selectedTopic);
+  const quizTopicName = cleanTopicString(quiz.topic_focus || selectedTopic);
 
   return (
     <div className="space-y-6 pb-12">
@@ -428,7 +452,7 @@ export default function QuizStudio({
         </div>
 
         {/* Sync Prompt if PDF text is not yet loaded into IndexedDB */}
-        {!hasExtractedText && activeDoc?.filename?.toLowerCase().endsWith('.pdf') && (
+        {!hasExtractedText && !activeDoc?.server_synced && activeDoc?.filename?.toLowerCase().endsWith('.pdf') && (
           <div className="p-3.5 bg-blue-950/40 border border-blue-500/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-blue-200 animate-fade-up">
             <div className="flex items-center gap-2.5">
               <FileText className="h-4 w-4 text-blue-400 shrink-0" />
@@ -496,7 +520,7 @@ export default function QuizStudio({
               value={selectedTopic}
               onChange={(e) => {
                 setSelectedTopic(e.target.value);
-                handleGenerateQuiz(activeDoc?.filename, e.target.value, quizDifficulty, numQuestions);
+                settingsChanged();
               }}
               className="w-full px-3 py-2 text-xs rounded-xl border border-blue-500/30 bg-[#060c1c] font-medium text-slate-200 focus:outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-500/30 shadow-inner"
             >
@@ -519,7 +543,7 @@ export default function QuizStudio({
               onChange={(e) => {
                 const cnt = parseInt(e.target.value, 10) || 5;
                 setNumQuestions(cnt);
-                handleGenerateQuiz(activeDoc?.filename, selectedTopic, quizDifficulty, cnt);
+                settingsChanged();
               }}
               className="w-full px-3 py-2 text-xs rounded-xl border border-blue-500/30 bg-[#060c1c] font-medium text-slate-200 focus:outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-500/30 shadow-inner"
             >
@@ -541,7 +565,7 @@ export default function QuizStudio({
               value={quizDifficulty}
               onChange={(e) => {
                 setQuizDifficulty(e.target.value);
-                handleGenerateQuiz(activeDoc?.filename, selectedTopic, e.target.value, numQuestions);
+                settingsChanged();
               }}
               className="w-full px-3 py-2 text-xs rounded-xl border border-blue-500/30 bg-[#060c1c] font-medium text-slate-200 focus:outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-500/30 shadow-inner"
             >
@@ -627,22 +651,53 @@ export default function QuizStudio({
         </div>
       )}
 
+      {quiz.questions.length === 0 ? (
+        <div className="glass-panel p-8 sm:p-10 flex flex-col items-center gap-3 text-center bg-[#0a1329]/95 border-blue-500/20 shadow-xl" role="status">
+          {loading ? (
+            <>
+              <RefreshCw className="h-8 w-8 text-blue-400 animate-spin" />
+              <p className="font-bold text-slate-100">Writing your quiz from "{cleanDocName}"…</p>
+              <p className="text-xs sm:text-sm text-slate-400">Topic: {cleanTopicName}. This takes a few seconds (up to a minute if the server was asleep).</p>
+            </>
+          ) : (
+            <>
+              <Sparkles className="h-8 w-8 text-indigo-400" />
+              <p className="font-bold text-slate-100">Ready when you are</p>
+              <p className="text-xs sm:text-sm text-slate-400 max-w-md">
+                {activeDoc
+                  ? <>Choose a topic, how many questions and the difficulty above, then start a quiz on <span className="text-slate-200 font-semibold">{cleanDocName}</span>.</>
+                  : 'Upload notes in the Knowledge Vault first, then come back to make a quiz from them.'}
+              </p>
+              {activeDoc && (
+                <button
+                  type="button"
+                  onClick={() => handleGenerateQuiz(activeDoc?.filename, selectedTopic, quizDifficulty, numQuestions)}
+                  className="btn-primary text-sm py-2 px-5 mt-1"
+                >
+                  <Zap className="h-4 w-4" />
+                  <span>Start Quiz: {cleanTopicName}</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      ) : (<>
       {/* ── Active Quiz Header Card (Clean, Executive SaaS Styling) ── */}
       <div className="glass-panel p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-blue-500/20 bg-[#0a1329]/95 shadow-xl">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base sm:text-lg font-extrabold text-slate-100">
-              Assessment: {cleanTopicName}
+              Assessment: {quizTopicName}
             </h2>
             <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-indigo-950/60 text-indigo-300 border border-indigo-500/30 font-mono font-bold">
-              {quizDifficulty.toUpperCase()}
+              {(quiz.difficulty_level || quizDifficulty).toUpperCase()}
             </span>
             <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-950/60 text-emerald-300 border border-emerald-500/30 font-mono font-bold">
               {quiz.questions.length} QUESTIONS
             </span>
           </div>
           <p className="text-xs text-slate-400">
-            <span className="font-semibold text-blue-400">{cleanTopicName}</span>
+            <span className="font-semibold text-blue-400">{quizTopicName}</span>
             <span className="text-slate-600 mx-2">·</span>
             <span className="text-slate-400 font-mono text-[11px]">Source: {cleanDocName}</span>
           </p>
@@ -924,6 +979,7 @@ export default function QuizStudio({
           </div>
         </div>
       )}
+      </>)}
 
       {/* Grading Diagnostic Modal */}
       {gradingReport && (

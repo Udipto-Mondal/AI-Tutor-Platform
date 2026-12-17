@@ -258,8 +258,10 @@ def test_quiz_topic_retrieval_starts_at_section_heading():
         ch(4, "Threat model ends here. 7. Scalability Sharding lets the ledger grow with security in mind."),
         ch(5, "More scalability text about throughput and security."),
     ]
-    got = [c.chunk_index for c in _section_chunks("Privacy, Security, and Threat Analysis", chunks)]
-    assert got == [2, 3, 4]          # skips the contents page, stops where section 7 starts
+    picked = _section_chunks("Privacy, Security, and Threat Analysis", chunks)
+    assert [c.chunk_index for c in picked] == [2, 3, 4]   # skips the contents page, stops where section 7 starts
+    assert picked[0].content.startswith("6. Privacy, Security")  # the end of section 5 is trimmed off
+    assert chunks[2].content.startswith("end of deployment")     # stored chunk untouched
 
 
 def test_mcq_correct_answers_are_spread_over_letters():
@@ -277,3 +279,49 @@ def test_mcq_correct_answers_are_spread_over_letters():
         right = next(o.text for o in q.options if o.key == q.correct_option)
         assert right == f"A{i}"
         assert q.expected_answer == f"{q.correct_option}: A{i}"
+
+
+# ── data survives a restart when DATABASE_URL is set ──
+
+def test_remote_store_disabled_without_url(tmp_path):
+    from app.db.remote_store import RemoteStore
+    rs = RemoteStore(url="")
+    assert not rs.enabled
+    rs.save("x.json", "{}")            # no-op, no thread, no error
+    assert rs.restore_into(tmp_path) == 0
+    assert rs.flush()
+
+
+def test_remote_store_round_trip(tmp_path):
+    import os, pytest
+    url = os.getenv("TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("set TEST_DATABASE_URL to a scratch Postgres database to run this")
+    from app.db.remote_store import RemoteStore
+    rs = RemoteStore(url=url)
+    rs.save("mastery.json", '{"u_1": {}}')
+    rs.save("mastery.json", '{"u_1": {"Topic": 1}}')   # latest write wins
+    assert rs.flush()
+    out = tmp_path / "store"
+    assert RemoteStore(url=url).restore_into(out) >= 1
+    assert (out / "mastery.json").read_text(encoding="utf-8") == '{"u_1": {"Topic": 1}}'
+
+
+def test_label_sections_from_document_headings():
+    from app.models.schemas import DocumentChunk
+    from app.services.rag.ingestion import label_sections
+
+    def ch(i, text):
+        return DocumentChunk(id=f"s{i}", doc_id="d", doc_name="p.pdf", chunk_index=i, content=text)
+
+    chunks = [
+        ch(0, "Contents 1. Vision ........ 2 2. Technical Details ........ 4 3. Team Member Section ........ 9 ...."),
+        ch(1, "Title page and abstract of the paper."),
+        ch(2, "1. Vision We want fair aid. The technical details come later."),
+        ch(3, "More about the vision and why fair distribution matters to every family. 2. Technical Details Edge AI."),
+        ch(4, "Pipeline continues with proofs."),
+        ch(5, "3. Team Member Section Alice, Bob."),
+    ]
+    label_sections(chunks, ["Vision", "Technical Details", "Team Member Section"])
+    got = [c.metadata.get("section") for c in chunks]
+    assert got == ["Contents", None, "Vision", "Vision", "Technical Details", "Team Member Section"]

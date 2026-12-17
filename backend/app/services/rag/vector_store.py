@@ -168,10 +168,13 @@ class VectorStore:
     def hydrate_from_storage(self):
         try:
             from app.db.storage import storage
-            from app.services.rag.ingestion import rechunk_outdated_documents
+            from app.services.rag.ingestion import rechunk_outdated_documents, backfill_sections
             n = rechunk_outdated_documents(storage)
             if n:
                 print(f"[VectorStore] Re-chunked {n} stored document(s) with the current chunker")
+            n = backfill_sections(storage)
+            if n:
+                print(f"[VectorStore] Added section labels to {n} stored document(s)")
             for c in storage.chunks.values():
                 self._index(c)
             self._chroma_upsert(list(storage.chunks.values()))

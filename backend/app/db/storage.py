@@ -10,6 +10,7 @@ from typing import Dict, List, Optional
 from datetime import datetime, timezone
 from app.core.config import settings
 from app.core.logging_config import get_logger
+from app.db.remote_store import remote_store
 from app.models.schemas import (
     DocumentInfo, DocumentChunk, Quiz, QuizGradeReport,
     TopicMasteryRecord, StudentMasteryReport, PersonalizedStudyPlan
@@ -38,8 +39,17 @@ class DataStorage:
         self.study_plans: Dict[str, PersonalizedStudyPlan] = {}
         self.deleted_filenames: set = set()
         
+        # Render's free disk is wiped on every restart: pull the saved copy first (no-op without DATABASE_URL).
+        remote_store.restore_into(self.storage_dir)
         self._load_from_disk()
         self._seed_default_quiz_if_needed()
+
+    def _write_json(self, path: Path, data):
+        body = json.dumps(data, indent=2, ensure_ascii=False)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(body, encoding="utf-8")
+        os.replace(tmp, path)
+        remote_store.save(path.name, body)
 
     def _load_from_disk(self):
         try:
@@ -179,13 +189,11 @@ class DataStorage:
 
     def _persist_documents(self):
         data = {k: v.model_dump(mode="json") for k, v in self.documents.items()}
-        with open(self.docs_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        self._write_json(self.docs_file, data)
 
     def _persist_chunks(self):
         data = {k: v.model_dump(mode="json") for k, v in self.chunks.items()}
-        with open(self.chunks_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        self._write_json(self.chunks_file, data)
 
     def get_document(self, doc_id: str) -> Optional[DocumentInfo]:
         return self.documents.get(doc_id)
@@ -202,8 +210,7 @@ class DataStorage:
             return
         self.deleted_filenames.add(filename)
         try:
-            with open(self.deleted_files_file, "w", encoding="utf-8") as f:
-                json.dump(list(self.deleted_filenames), f, indent=2)
+            self._write_json(self.deleted_files_file, list(self.deleted_filenames))
         except Exception as e:
             print(f"Error saving deleted filenames: {e}")
 
@@ -214,8 +221,7 @@ class DataStorage:
         if filename in self.deleted_filenames:
             self.deleted_filenames.remove(filename)
             try:
-                with open(self.deleted_files_file, "w", encoding="utf-8") as f:
-                    json.dump(list(self.deleted_filenames), f, indent=2)
+                self._write_json(self.deleted_files_file, list(self.deleted_filenames))
             except Exception:
                 pass
 
@@ -275,8 +281,7 @@ class DataStorage:
     def save_quiz(self, quiz: Quiz):
         self.quizzes[quiz.id] = quiz
         data = {k: v.model_dump(mode="json") for k, v in self.quizzes.items()}
-        with open(self.quizzes_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        self._write_json(self.quizzes_file, data)
 
     def get_quiz(self, quiz_id: str) -> Optional[Quiz]:
         return self.quizzes.get(quiz_id)
@@ -284,8 +289,7 @@ class DataStorage:
     def save_submission(self, report: QuizGradeReport):
         self.submissions[report.submission_id] = report
         data = {k: v.model_dump(mode="json") for k, v in self.submissions.items()}
-        with open(self.submissions_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        self._write_json(self.submissions_file, data)
             
         # Topic mastery is updated once, by the knowledge-tracing service in the grading route
         # (updating it here as well counted every answer twice).
@@ -338,8 +342,7 @@ class DataStorage:
         data = {}
         for s_id, topics in self.student_mastery.items():
             data[s_id] = {t_name: rec.model_dump(mode="json") for t_name, rec in topics.items()}
-        with open(self.mastery_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        self._write_json(self.mastery_file, data)
 
     def get_student_mastery(self, student_id: str = "default_student") -> StudentMasteryReport:
         records = list(self.student_mastery.get(student_id, {}).values())
@@ -360,8 +363,7 @@ class DataStorage:
     def save_study_plan(self, plan: PersonalizedStudyPlan):
         self.study_plans[plan.student_id] = plan
         data = {k: v.model_dump(mode="json") for k, v in self.study_plans.items()}
-        with open(self.study_plans_file, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        self._write_json(self.study_plans_file, data)
 
     def get_study_plan(self, student_id: str = "default_student") -> Optional[PersonalizedStudyPlan]:
         return self.study_plans.get(student_id)

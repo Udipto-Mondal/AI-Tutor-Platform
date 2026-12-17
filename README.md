@@ -128,6 +128,13 @@ Open `http://localhost:5173`. Vite proxies `/api` and `/static` requests to `htt
 
 ---
 
+### Keeping data across restarts (Render free tier)
+
+Render's free web service has no persistent disk, so every deploy or restart used to wipe uploads,
+quizzes, mastery and study plans. Set `DATABASE_URL` on the backend to any Postgres database
+(a free [Neon](https://neon.tech) database works) and the backend mirrors its JSON store there and
+restores it on boot (`backend/app/db/remote_store.py`). Without `DATABASE_URL` nothing changes.
+
 ## 5. API Documentation
 
 Every endpoint with concrete request/response JSON payloads and validation error examples is documented in [docs/API.md](docs/API.md).

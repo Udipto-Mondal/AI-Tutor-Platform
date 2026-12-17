@@ -91,7 +91,7 @@ function DeleteModal({ doc, onConfirm, onCancel }) {
   );
 }
 
-/* ─── ChromaDB Vector Store & Chunks Inspection Modal ──────────────── */
+/* ─── Chunk Inspector Modal ──────────────── */
 function ChunksModal({ doc, chunks, onClose, onStartQuiz }) {
   const [filterQuery, setFilterQuery] = useState('');
   const [viewMode, setViewMode] = useState('formatted'); // 'formatted' | 'json'
@@ -133,10 +133,10 @@ function ChunksModal({ doc, chunks, onClose, onStartQuiz }) {
                 <Database className="h-4 w-4 text-blue-400" />
               </span>
               <h3 className="font-bold text-white text-sm sm:text-base flex items-center gap-2">
-                ChromaDB Vector Store Explorer
+                Chunk Inspector
               </h3>
               <span className="text-[10.5px] px-2 py-0.5 rounded-full font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                COLLECTION ACTIVE
+                INDEXED
               </span>
             </div>
             <p className="text-xs text-slate-300 line-clamp-1">
@@ -148,9 +148,9 @@ function ChunksModal({ doc, chunks, onClose, onStartQuiz }) {
 
           <div className="flex items-center gap-2 shrink-0">
             <div className="hidden sm:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/10 text-[11px] font-mono text-slate-300 border border-white/10">
-              <span>Embedder: <strong className="text-white">FastLocal-128d</strong></span>
+              <span>Retrieval: <strong className="text-white">BM25</strong></span>
               <span>·</span>
-              <span>ChromaDB Cosine</span>
+              <span>section-aware chunks</span>
             </div>
             <button
               onClick={onClose}
@@ -224,7 +224,6 @@ function ChunksModal({ doc, chunks, onClose, onStartQuiz }) {
               const tokenCount = chunk.metadata?.token_count || Math.round(wordCount * 1.33);
               const pageLabel = chunk.page_label || (chunk.metadata?.page_number ? `Page ${chunk.metadata.page_number}` : `Chunk #${chunk.chunk_index}`);
               const topicName = chunk.metadata?.topic || 'Core Theory';
-              const similarity = chunk.metadata?.similarity_score || '0.940';
 
               return (
                 <div 
@@ -252,8 +251,6 @@ function ChunksModal({ doc, chunks, onClose, onStartQuiz }) {
                       <span>{wordCount} words</span>
                       <span>·</span>
                       <span className="text-slate-300 font-semibold">{tokenCount} tokens</span>
-                      <span>·</span>
-                      <span className="text-emerald-400 font-semibold">Sim: {similarity}</span>
                       <button
                         onClick={() => handleCopy(chunk.content, idx)}
                         className="ml-1 p-1 rounded-md text-slate-400 hover:text-blue-300 hover:bg-blue-950/50 transition-colors"
@@ -277,15 +274,13 @@ function ChunksModal({ doc, chunks, onClose, onStartQuiz }) {
                     <pre className="p-3 rounded-lg bg-[#050914] text-emerald-400 font-mono text-[11px] overflow-x-auto leading-relaxed border border-blue-950">
 {JSON.stringify({
   id: chunk.id || `chroma_${doc.id}_chk_${chunk.chunk_index}`,
-  collection: 'tutor_knowledge_vault',
+  doc_id: doc.id,
   chunk_index: chunk.chunk_index,
-  page: pageLabel,
-  topic: topicName,
+  section: topicName,
   word_count: wordCount,
-  token_count: tokenCount,
-  embedding_model: 'all-MiniLM-L6-v2',
-  vector_dimension: 384,
-  distance_metric: 'cosine',
+  approx_tokens: tokenCount,
+  retrieval: 'BM25 (k1=1.4, b=0.75), stemmed terms',
+  chunker_version: chunk.metadata?.chunker_version ?? null,
   sample_content: chunk.content.slice(0, 180) + '...'
 }, null, 2)}
                     </pre>
@@ -300,7 +295,7 @@ function ChunksModal({ doc, chunks, onClose, onStartQuiz }) {
         <div className="px-6 py-3.5 border-t border-blue-900/40 bg-[#070e24] flex flex-col sm:flex-row items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs text-slate-400">
             <FileCheck className="h-4 w-4 text-emerald-400" />
-            <span>ChromaDB vector collection synced · Ready for RAG retrieval</span>
+            <span>Indexed for retrieval · quizzes and Ask Leo search these chunks</span>
           </div>
 
           <div className="flex items-center gap-2.5 w-full sm:w-auto">
@@ -337,6 +332,9 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
   const [deleteTarget,setDeleteTarget]= useState(null);
   const [dragOver,    setDragOver]    = useState(false);
   const fileInputRef                  = useRef(null);
+  // First visit: wait for the server's list instead of flashing the two built-in demo notes.
+  const [synced,      setSynced]      = useState(false);
+  const waiting = !synced && !documents.some(d => d.server_synced);
 
   /* ── fetch docs from backend & sync with localStorage ── */
   const fetchDocs = async () => {
@@ -413,6 +411,7 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
       setDocuments(stored);
     } finally {
       setLoading(false);
+      setSynced(true);
     }
   };
 
@@ -581,7 +580,7 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
     setStatus({ type: 'success', text: `"${doc.filename}" removed from Knowledge Vault.` });
   };
 
-  /* ── inspect chunks with clean, authentic semantic text & ChromaDB vectors ── */
+  /* ── inspect the chunks quizzes and Ask Leo search ── */
   const openChunks = async (doc) => {
     setInspectDoc(doc);
     try {
@@ -601,8 +600,11 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
               const at = text.lastIndexOf(t);
               if (at >= 0 && (!best || at > best.at)) best = { t, at };
             }
-            const topic = c.metadata?.topic || (best && best.at < text.length * 0.6 ? best.t : lastTopic);
-            if (best) lastTopic = best.t;
+            const isContents = (text.match(/\.{4,}/g) || []).length >= 5;
+            const topic = c.metadata?.section || c.metadata?.topic
+              || (isContents ? 'Contents' : (best && best.at < text.length * 0.6 ? best.t : lastTopic));
+            if (c.metadata?.section && c.metadata.section !== 'Contents') lastTopic = c.metadata.section;
+            else if (best && !isContents) lastTopic = best.t;
             return {
             ...c,
             page_label: `Chunk #${c.chunk_index ?? idx}`,
@@ -612,10 +614,6 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
               topic,
               word_count: c.metadata?.word_count || c.content?.split(/\s+/).length || 120,
               token_count: Math.round((c.metadata?.word_count || 120) * 1.33),
-              dimensions: 384,
-              embedding_model: 'all-MiniLM-L6-v2',
-              distance_metric: 'Cosine Distance',
-              similarity_score: Math.max(0.5, 0.94 - (idx * 0.01)).toFixed(3)
             }
           };
           });
@@ -666,10 +664,6 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
                 word_count: slice.length,
                 token_count: Math.round(slice.length * 1.33),
                 topic,
-                dimensions: 384,
-                embedding_model: 'all-MiniLM-L6-v2',
-                distance_metric: 'Cosine Distance',
-                similarity_score: Math.max(0.5, 0.95 - idx * 0.01).toFixed(3)
               }
             });
           }
@@ -692,10 +686,6 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
                 word_count: wordCount,
                 token_count: Math.round(wordCount * 1.33),
                 topic: doc.topics_covered?.[idx % (doc.topics_covered.length || 1)] || 'Core Concepts',
-                dimensions: 384,
-                embedding_model: 'all-MiniLM-L6-v2',
-                distance_metric: 'Cosine Distance',
-                similarity_score: (0.95 - (idx * 0.015)).toFixed(3)
               }
             };
           }).filter(c => c.content.length > 15);
@@ -719,10 +709,6 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
                 word_count: wordCount,
                 token_count: Math.round(wordCount * 1.33),
                 topic: cleanTitle,
-                dimensions: 384,
-                embedding_model: 'all-MiniLM-L6-v2',
-                distance_metric: 'Cosine Distance',
-                similarity_score: (0.96 - (idx * 0.02)).toFixed(3)
               }
             };
           });
@@ -753,10 +739,6 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
                   word_count: wordCount,
                   token_count: Math.round(wordCount * 1.33),
                   topic: doc.topics_covered?.[idx % (doc.topics_covered.length || 1)] || 'Overview',
-                  dimensions: 384,
-                  embedding_model: 'all-MiniLM-L6-v2',
-                  distance_metric: 'Cosine Distance',
-                  similarity_score: (0.94 - (idx * 0.02)).toFixed(3)
                 }
               };
             });
@@ -782,10 +764,6 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
                     word_count: text.split(/\s+/).length,
                     token_count: Math.round(text.split(/\s+/).length * 1.33),
                     topic: doc.topics_covered?.[cIdx % (doc.topics_covered.length || 1)] || 'General',
-                    dimensions: 384,
-                    embedding_model: 'all-MiniLM-L6-v2',
-                    distance_metric: 'Cosine Distance',
-                    similarity_score: (0.95 - (cIdx * 0.02)).toFixed(3)
                   }
                 });
                 cIdx++;
@@ -811,10 +789,6 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
                   word_count: text.split(/\s+/).length,
                   token_count: Math.round(text.split(/\s+/).length * 1.33),
                   topic: doc.topics_covered?.[cIdx % (doc.topics_covered.length || 1)] || 'General',
-                  dimensions: 384,
-                  embedding_model: 'all-MiniLM-L6-v2',
-                  distance_metric: 'Cosine Distance',
-                  similarity_score: (0.95 - (cIdx * 0.02)).toFixed(3)
                 }
               });
             }
@@ -835,15 +809,11 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
         id: `chroma_${doc.id}_chk_0`,
         chunk_index: 0, 
         page_label: 'Overview',
-        content: `Indexed knowledge and theoretical fundamentals extracted from ${cleanDocumentTitle(doc.filename)}. Semantic vectors are mapped to ChromaDB embeddings for precision RAG retrieval.`, 
+        content: `Indexed knowledge and theoretical fundamentals extracted from ${cleanDocumentTitle(doc.filename)}. Indexed for keyword (BM25) retrieval.`, 
         metadata: { 
           word_count: 24, 
           token_count: 32,
           topic: 'Document Overview',
-          dimensions: 384,
-          embedding_model: 'all-MiniLM-L6-v2',
-          distance_metric: 'Cosine Distance',
-          similarity_score: '0.960'
         } 
       }
     ]);
@@ -885,18 +855,18 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
             </h1>
             <p className="text-slate-400 text-xs sm:text-sm leading-relaxed">
               Upload PDF textbooks, lecture slides, or markdown notes. Our engine chunks, indexes,
-              and embeds vectors into ChromaDB for personalized, topic-specific quizzes.
+              and indexes them (section-aware chunks, BM25 search) for personalized, topic-specific quizzes.
             </p>
 
             {/* Live Stats Pills */}
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0c1838] border border-blue-500/20 text-xs text-slate-300 font-mono">
                 <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                <strong className="text-white">{documents.length}</strong> Materials Ready
+                <strong className="text-white">{waiting ? '…' : documents.length}</strong> Materials Ready
               </span>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0c1838] border border-blue-500/20 text-xs text-slate-300 font-mono">
                 <Database className="h-3 w-3 text-blue-400" />
-                <strong className="text-white">{documents.reduce((acc, d) => acc + (d.num_chunks || 0), 0)}</strong> Indexed Chunks
+                <strong className="text-white">{waiting ? '…' : documents.reduce((acc, d) => acc + (d.num_chunks || 0), 0)}</strong> Indexed Chunks
               </span>
             </div>
           </div>
@@ -976,12 +946,20 @@ export default function KnowledgeVault({ documents = [], setDocuments, onStartQu
         </div>
         <div className="flex items-center gap-2 text-xs text-slate-400 shrink-0">
           <span className="inline-block h-2 w-2 rounded-full bg-emerald-400" />
-          <span className="font-semibold text-slate-200">{filtered.length}</span> documents ready for quizzing
+          <span className="font-semibold text-slate-200">{waiting ? '…' : filtered.length}</span> documents ready for quizzing
         </div>
       </div>
 
       {/* ── Documents Grid (Fully Responsive) ── */}
-      {filtered.length === 0 ? (
+      {waiting ? (
+        <div className="glass-panel p-12 flex flex-col items-center gap-3 text-center bg-[#0a1329]/95 border-blue-500/20 shadow-xl" role="status">
+          <RefreshCw className="h-8 w-8 text-blue-400 animate-spin" />
+          <p className="font-bold text-slate-100">Loading your Knowledge Vault…</p>
+          <p className="text-xs sm:text-sm text-slate-400">
+            The free server sleeps when idle, so the first load can take up to a minute.
+          </p>
+        </div>
+      ) : filtered.length === 0 ? (
         <div className="glass-panel p-12 flex flex-col items-center gap-3 text-center bg-[#0a1329]/95 border-blue-500/20 shadow-xl">
           <BookOpen className="h-10 w-10 text-slate-500" />
           <p className="font-bold text-slate-100">No documents found</p>
