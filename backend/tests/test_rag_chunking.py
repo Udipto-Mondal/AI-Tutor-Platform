@@ -204,3 +204,37 @@ def test_flashcards_fall_back_to_the_quiz_passages_for_browser_only_notes():
         assert cards and "forward pass" in cards[0].back_solution.lower()
     finally:
         storage.quizzes.pop("quiz_fc_test1", None)
+
+
+# ---- Ask Leo with a chosen document --------------------------------------
+
+def test_leo_answers_from_the_chosen_document_even_when_no_words_match():
+    from app.models.schemas import SocraticTutorRequest
+    from app.services.agent.socratic_tutor import run_socratic_tutor
+    from app.services.rag.vector_store import vector_store
+    _save("doc_leo00001", "qa photosynthesis note.md", "# Photosynthesis\n\nPlants make glucose from light in chloroplasts.")
+    vector_store.add_chunks(storage.get_document_chunks("doc_leo00001"))
+    try:
+        r = run_socratic_tutor(SocraticTutorRequest(message="tell me what this file says", doc_ids=["doc_leo00001"]),
+                               allowed_doc_ids=["doc_leo00001"])
+        assert r.citations and "qa photosynthesis note.md" in r.citations[0]
+    finally:
+        _cleanup("doc_leo00001")
+        vector_store.remove_chunks("doc_leo00001")
+
+
+def test_leo_says_when_the_chosen_document_is_gone_from_the_server():
+    from app.models.schemas import SocraticTutorRequest
+    from app.services.agent.socratic_tutor import run_socratic_tutor
+    r = run_socratic_tutor(SocraticTutorRequest(message="give me info about this note", doc_ids=["doc_gone0001"],
+                                                doc_name="lost note.md"), allowed_doc_ids=[])
+    assert "Knowledge Vault" in r.reply and not r.citations
+
+
+def test_leo_uses_browser_passages_for_a_document_the_server_lost():
+    from app.models.schemas import SocraticTutorRequest
+    from app.services.agent.socratic_tutor import run_socratic_tutor
+    r = run_socratic_tutor(SocraticTutorRequest(message="what is in it", doc_ids=["doc_gone0002"], doc_name="n.md",
+                                                context_chunks=["Chlorophyll absorbs light in the thylakoids."]),
+                           allowed_doc_ids=[])
+    assert r.citations and r.citations[0].startswith("n.md")

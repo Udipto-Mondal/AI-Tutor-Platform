@@ -29,19 +29,71 @@ def _resolve_doc_ids(request: SocraticTutorRequest, allowed: Optional[List[str]]
     return None
 
 
+def _browser_chunks(request: SocraticTutorRequest, passages: List[str]):
+    """Passages the student's browser sent for a document the server does not (fully) hold.
+    Never fall back to searching other people's documents."""
+    from app.models.schemas import DocumentChunk
+    name = request.doc_name or request.current_topic or "Your notes"
+    return [DocumentChunk(id=f"browser_{i}", doc_id="browser", doc_name=name, chunk_index=i,
+                          content=p[:3000]) for i, p in enumerate(passages)]
+
+
+_GENERIC_WORDS = set("""say says said know learn give tell show info information about this that these those file note notes document doc pdf
+book chapter chapters text summary summarize summarise overview main key objective objectives point points idea ideas
+explain describe what whats which who does the and for with from please can could you your me my its it all whole
+content contents topic topics cover covers covered core finding findings principle principles quick brief short
+বই নোট সারাংশ সংক্ষেপে বলো বলুন কী কি এই এটা সম্পর্কে""".split())
+
+
+def _about_whole_document(request: SocraticTutorRequest) -> bool:
+    """True when the question asks about the document as a whole rather than something specific in it."""
+    from app.services.rag.vector_store import terms
+    name_terms = set(terms(re.sub(r"\.(pdf|md|txt|docx?)$", "", (request.doc_name or "") + " " + (request.current_topic or ""),
+                                flags=re.IGNORECASE).replace("_", " ")))
+    generic = set(terms(" ".join(_GENERIC_WORDS))) | _GENERIC_WORDS
+    specific = [t for t in terms(request.message) if t not in generic and t not in name_terms]
+    return not specific
+
+
+def _spread(chunks, k: int):
+    """k chunks spread across the document (its start first), for questions about the whole document."""
+    if len(chunks) <= k:
+        return list(chunks)
+    step = (len(chunks) - 1) / (k - 1) if k > 1 else 0
+    return [chunks[round(i * step)] for i in range(k)]
+
+
 def run_socratic_tutor(request: SocraticTutorRequest, allowed_doc_ids: Optional[List[str]] = None) -> SocraticTutorResponse:
     # 1. Retrieve passages from the student's selected document only
     doc_ids = _resolve_doc_ids(request, allowed_doc_ids)
     browser_passages = [p for p in (request.context_chunks or []) if p and p.strip()][:5]
     if doc_ids:
         retrieved_chunks = vector_store.query(request.message, top_k=3, doc_ids=doc_ids)
-    elif browser_passages or request.doc_ids:
-        # The document only exists in the student's browser: use the passages it sent,
-        # and never fall back to searching other people's documents.
-        from app.models.schemas import DocumentChunk
-        name = request.doc_name or request.current_topic or "Your notes"
-        retrieved_chunks = [DocumentChunk(id=f"browser_{i}", doc_id="browser", doc_name=name, chunk_index=i,
-                                          content=p[:3000]) for i, p in enumerate(browser_passages)]
+        if not retrieved_chunks and _about_whole_document(request):
+            # A question about the document itself ("give me info about this note", "summarize it")
+            # shares no words with its text. Answer from the chosen document rather than saying it
+            # is empty. A specific question that the notes don't cover still gets no passages.
+            if browser_passages:
+                retrieved_chunks = _browser_chunks(request, browser_passages)
+            else:
+                from app.db.storage import storage
+                chunks = [c for d in doc_ids for c in storage.get_document_chunks(d) if c.content.strip()]
+                retrieved_chunks = _spread(chunks, 3)
+    elif browser_passages:
+        retrieved_chunks = _browser_chunks(request, browser_passages)
+    elif request.doc_ids:
+        # The chosen document is not on the server (the free host wipes uploads when it
+        # restarts) and the browser sent no text for it. Say so instead of "not in your notes".
+        is_bangla = bool(re.search(r"[\u0980-\u09FF]", request.message))
+        name = request.doc_name or request.current_topic or "this document"
+        return SocraticTutorResponse(
+            reply=(f"এই মুহূর্তে \"{name}\" পড়তে পারছি না: সার্ভার রিস্টার্ট হওয়ায় ফাইলটি হারিয়ে গেছে। "
+                   "Knowledge Vault একবার খুলুন, আপনার ব্রাউজার ফাইলটি আবার পাঠাবে, তারপর প্রশ্ন করুন।"
+                   if is_bangla else
+                   f"I can't read \"{name}\" right now: the server restarted and lost its copy. "
+                   "Open the Knowledge Vault once so your browser can send it again, then ask me again."),
+            hints_provided=[], citations=[], follow_up_question=None,
+        )
     else:
         # No document chosen: search only documents this student may read
         retrieved_chunks = (vector_store.query(request.message, top_k=3, doc_ids=allowed_doc_ids)

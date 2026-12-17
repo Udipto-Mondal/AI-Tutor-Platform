@@ -302,7 +302,18 @@ export default function SocraticTutorDrawer({ isOpen, onClose }) {
             {docs.length > 1 ? (
               <select
                 value={primaryDoc?.id || ''}
-                onChange={(e) => setSelectedDocId(e.target.value)}
+                onChange={(e) => {
+                  const next = docs.find((d) => d.id === e.target.value);
+                  setSelectedDocId(e.target.value);
+                  if (next) {
+                    // Say which notes Leo now uses, so an earlier greeting naming another document isn't misleading
+                    setMessages((p) => [...p, {
+                      role: 'assistant',
+                      content: `Switched to "${cleanDocumentTitle(next.filename)}". I'll answer from these notes now.`,
+                      hints: [], citations: [], follow_up: null,
+                    }]);
+                  }
+                }}
                 className="text-[11px] text-slate-300 bg-[#0c1838] border border-blue-500/30 rounded px-1 py-0.5 max-w-[210px] truncate"
                 title="Document Leo answers from"
                 aria-label="Document Leo answers from"
