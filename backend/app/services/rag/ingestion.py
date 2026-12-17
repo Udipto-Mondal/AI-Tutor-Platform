@@ -176,76 +176,187 @@ Notes:
             add(p)
     return picks[:6]
 
-CHUNKER_VERSION = 2
-PARA_MARK = "\u2063"  # invisible separator, turned into a newline when the chunk is joined
+CHUNKER_VERSION = 3
+PARA_MARK = "\u2063"  # kept for older imports; chunks now store real newlines
 
-def _join_words(words: List[str]) -> str:
-    text = " ".join(words)
-    text = text.replace(" " + PARA_MARK, "\n").replace(PARA_MARK, "")
-    return text.strip()
+_SENT_SPLIT = re.compile(r"(?<=[.!?\u0964\u0965])\s+")
+_PAGE_RE = re.compile(r"^-{2,}\s*Page\s+\d+\s*-{2,}$", re.IGNORECASE)
 
-def chunk_text(text: str, doc_id: str, doc_name: str, chunk_size: int = 450, chunk_overlap: int = 60) -> List[DocumentChunk]:
-    # Split on double newlines / markdown sections first
-    raw_paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
-    
-    chunks = []
-    current_chunk_words = []
-    current_len = 0
-    chunk_idx = 0
-    
-    for para in raw_paragraphs:
-        words = para.split()
-        if not words:
-            continue
-        # Mark paragraph starts so headings and page markers stay on their own line in the chunk
-        words[0] = PARA_MARK + words[0]
-            
-        if current_len + len(words) > chunk_size and current_chunk_words:
-            # Emit current chunk
-            chunk_content = _join_words(current_chunk_words)
-            chunk_id = f"{doc_id}_chunk_{chunk_idx:03d}"
-            chunks.append(DocumentChunk(
-                id=chunk_id,
-                doc_id=doc_id,
-                doc_name=doc_name,
-                chunk_index=chunk_idx,
-                content=chunk_content,
-                metadata={
-                    "doc_id": doc_id,
-                    "doc_name": doc_name,
-                    "chunk_index": chunk_idx,
-                    "word_count": len(current_chunk_words),
-                    "chunker_version": CHUNKER_VERSION
-                }
-            ))
-            chunk_idx += 1
-            # Retain overlap words
-            overlap_words = current_chunk_words[-chunk_overlap:] if len(current_chunk_words) > chunk_overlap else []
-            current_chunk_words = overlap_words + words
-            current_len = len(current_chunk_words)
-        else:
-            current_chunk_words.extend(words)
-            current_len += len(words)
-            
-    if current_chunk_words:
-        chunk_content = _join_words(current_chunk_words)
-        chunk_id = f"{doc_id}_chunk_{chunk_idx:03d}"
-        chunks.append(DocumentChunk(
-            id=chunk_id,
-            doc_id=doc_id,
-            doc_name=doc_name,
-            chunk_index=chunk_idx,
-            content=chunk_content,
-            metadata={
-                "doc_id": doc_id,
-                "doc_name": doc_name,
-                "chunk_index": chunk_idx,
-                "word_count": len(current_chunk_words),
-                "chunker_version": CHUNKER_VERSION
-            }
-        ))
-        
+
+def _heading_text(block: str) -> Optional[str]:
+    """The heading a paragraph block starts with (markdown #, numbered section, chapter line), else None."""
+    first = block.strip().splitlines()[0].strip() if block.strip() else ""
+    if "|" in first or re.search(r"(?:\b\w\s){3,}", first + " "):
+        return None                                   # page footers like "1 | P a g e"
+    m = re.match(r"^#{1,6}\s+(.+)$", first)
+    if m:
+        return re.sub(r"[#*_`]", "", m.group(1)).strip()[:80] or None
+    lines = [l.strip() for l in block.strip().splitlines() if l.strip()]
+    numbered = r"^[0-9\u09E6-\u09EF]{1,2}(?:\.[0-9\u09E6-\u09EF]{1,2})*[.)]?\s+\S"
+    if (len(lines) >= 3 and len(first.split()) <= 8 and re.match(numbered, first)
+            and not re.match(numbered, lines[1]) and not re.search(r"[.!?:,;\u0964]$", first)):
+        return first[:80]                             # PDF section heading on the first line of a page block
+    if len(lines) == 1 and len(first.split()) <= 8 and not re.search(r"[.!?\u0964]$", first):
+        if re.match(r"^[0-9\u09E6-\u09EF]{1,2}(?:\.[0-9\u09E6-\u09EF]{1,2})*\.?\s+\S", first) or re.match(
+                r"^(?:Chapter|Section|Part|অধ্যায়|পরিচ্ছেদ|পর্ব)\b", first, flags=re.IGNORECASE):
+            return first[:80]
+    return None
+
+
+def _split_long(block: str, limit: int) -> List[str]:
+    """Split a paragraph longer than `limit` words at sentence ends (and, for run-on text, at word counts)."""
+    if len(block.split()) <= limit:
+        return [block]
+    pieces: List[str] = []
+    cur: List[str] = []
+    for sent in _SENT_SPLIT.split(block):
+        words = sent.split()
+        while len(words) > limit:               # one sentence longer than a whole chunk
+            if cur:
+                pieces.append(" ".join(cur)); cur = []
+            pieces.append(" ".join(words[:limit])); words = words[limit:]
+        if cur and len(cur) + len(words) > limit:
+            pieces.append(" ".join(cur)); cur = []
+        cur.extend(words)
+    if cur:
+        pieces.append(" ".join(cur))
+    return pieces
+
+
+def _make_chunk(units, doc_id: str, doc_name: str, idx: int, section: Optional[str]) -> DocumentChunk:
+    content = "\n\n".join(u[0] for u in units).strip()
+    words = sum(u[1] for u in units)
+    meta = {"doc_id": doc_id, "doc_name": doc_name, "chunk_index": idx,
+            "word_count": words, "chunker_version": CHUNKER_VERSION}
+    first_heading = next((u[3] for u in units if u[2]), None)
+    if first_heading or section:
+        meta["section"] = first_heading or section
+    return DocumentChunk(id=f"{doc_id}_chunk_{idx:03d}", doc_id=doc_id, doc_name=doc_name,
+                         chunk_index=idx, content=content, metadata=meta)
+
+
+def chunk_text(text: str, doc_id: str, doc_name: str, chunk_size: int = 300, chunk_overlap: int = 50) -> List[DocumentChunk]:
+    """Section-aware chunking.
+
+    * Paragraphs are never glued across a heading once a chunk is reasonably full, so a chunk
+      normally covers one section and records it in metadata["section"].
+    * A paragraph longer than a chunk is split at sentence ends instead of becoming one huge chunk.
+    * The overlap carried into the next chunk is whole sentences (about `chunk_overlap` words),
+      never half a sentence.
+    """
+    chunk_size = max(10, chunk_size)
+    chunk_overlap = max(0, min(chunk_overlap, chunk_size // 2))
+    # page markers always stand alone, even when the text was rebuilt with them inline
+    text = re.sub(r"[ \t]*(-{2,}\s*Page\s+\d+\s*-{2,})[ \t]*\n?", r"\n\n\1\n\n", text or "", flags=re.IGNORECASE)
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", text) if b.strip()]
+
+    # Units: (text, word_count, is_heading, section_in_force)
+    units = []
+    section: Optional[str] = None
+    for b in blocks:
+        if _PAGE_RE.match(b.splitlines()[0].strip()):
+            lines = b.splitlines()
+            units.append((lines[0].strip(), 0, False, section))   # page marker: kept, costs nothing
+            b = "\n".join(lines[1:]).strip()
+            if not b:
+                continue
+        h = _heading_text(b)
+        if h:
+            section = h
+        for i, piece in enumerate(_split_long(b, chunk_size)):
+            units.append((piece, len(piece.split()), bool(h) and i == 0, section))
+
+    chunks: List[DocumentChunk] = []
+    cur: list = []
+    cur_words = 0
+    cur_section: Optional[str] = None
+    for u in units:
+        text_u, n, is_heading, sec = u
+        starts_section = is_heading and cur_words >= chunk_size * 0.15
+        overflow = cur_words + n > chunk_size and cur_words >= chunk_size * 0.25
+        if cur and (overflow or starts_section):
+            chunks.append(_make_chunk(cur, doc_id, doc_name, len(chunks), cur_section))
+            carry: list = []
+            if chunk_overlap and not starts_section:
+                # whole trailing sentences of the last paragraph, up to the overlap budget
+                tail = _SENT_SPLIT.split(cur[-1][0])
+                kept: List[str] = []
+                for sent in reversed(tail):
+                    if sum(len(x.split()) for x in kept) + len(sent.split()) > chunk_overlap:
+                        break
+                    kept.insert(0, sent)
+                if kept and len(kept) < len(tail):
+                    t = " ".join(kept)
+                    carry = [(t, len(t.split()), False, cur[-1][3])]
+            cur = carry
+            cur_words = sum(x[1] for x in cur)
+            cur_section = sec
+        if not cur:
+            cur_section = sec
+        cur.append(u)
+        cur_words += n
+    if cur and any(x[1] for x in cur):
+        chunks.append(_make_chunk(cur, doc_id, doc_name, len(chunks), cur_section))
     return chunks
+
+
+def text_from_chunks(chunks: List[DocumentChunk]) -> str:
+    """Rebuild a document's text from its stored chunks, removing the overlap between neighbours.
+
+    Used to re-chunk documents whose source file is gone (the server disk is wiped on restart, and
+    OCR'd documents only exist as chunks)."""
+    ordered = sorted(chunks, key=lambda c: c.chunk_index)
+    out_tokens: List[str] = []
+    prev_words: List[str] = []
+    for c in ordered:
+        tokens = re.findall(r"\n+|[^\s]+", c.content.replace(PARA_MARK, ""))
+        words = [t for t in tokens if not t.startswith("\n")]
+        skip = 0
+        for k in range(min(len(prev_words), len(words), 400), 0, -1):
+            if prev_words[-k:] == words[:k]:
+                skip = k
+                break
+        seen = 0
+        kept: List[str] = []
+        for t in tokens:
+            if seen < skip:
+                if not t.startswith("\n"):
+                    seen += 1
+                continue
+            kept.append(t)
+        if out_tokens and kept and not kept[0].startswith("\n"):
+            out_tokens.append("\n\n" if skip == 0 else " ")
+        out_tokens.extend(kept)
+        prev_words = (prev_words + words[skip:])[-400:]
+    text = ""
+    for t in out_tokens:
+        if t.startswith("\n"):
+            text = text.rstrip(" ") + "\n\n"
+        else:
+            text += ("" if (not text or text.endswith("\n") or text.endswith(" ")) else " ") + t
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def rechunk_outdated_documents(storage) -> int:
+    """Re-chunk stored documents made by an older chunker, keeping their doc ids. Returns how many changed."""
+    by_doc: Dict[str, List[DocumentChunk]] = {}
+    for c in storage.chunks.values():
+        by_doc.setdefault(c.doc_id, []).append(c)
+    changed = 0
+    for doc_id, chunks in by_doc.items():
+        if all((c.metadata or {}).get("chunker_version", 0) >= CHUNKER_VERSION for c in chunks):
+            continue
+        try:
+            text = text_from_chunks(chunks)
+            new_chunks = chunk_text(text, doc_id=doc_id, doc_name=chunks[0].doc_name) if text else []
+        except Exception as e:
+            print(f"[Ingestion] Re-chunking {doc_id} failed: {e}")
+            continue
+        if new_chunks:
+            storage.replace_chunks(doc_id, new_chunks)
+            changed += 1
+    return changed
+
 
 def ingest_document(filepath: Path, filename: Optional[str] = None, doc_id: Optional[str] = None) -> Tuple[DocumentInfo, List[DocumentChunk]]:
     fname = filename or filepath.name

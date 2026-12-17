@@ -79,9 +79,18 @@ class KnowledgeTracingService:
     def evaluate_submission_and_update_profile(
         self,
         report: QuizGradeReport,
-        current_profile: StudentMasteryReport
+        current_profile: StudentMasteryReport,
+        doc_ids: Optional[List[str]] = None,
     ) -> StudentMasteryReport:
         existing_topics_map = {r.topic: r for r in current_profile.topic_breakdown}
+        quiz_doc_ids: List[str] = list(doc_ids or [])
+        if not quiz_doc_ids:
+            try:
+                from app.db.storage import storage
+                quiz = storage.get_quiz(report.quiz_id)
+                quiz_doc_ids = list(quiz.doc_ids or []) if quiz else []
+            except Exception:
+                pass
         updated_records = []
         weak_topics = []
 
@@ -139,7 +148,8 @@ class KnowledgeTracingService:
                 correct_count=new_correct,
                 predicted_weak_risk=round(risk, 4),
                 status=status,
-                last_reviewed=datetime.now(timezone.utc)
+                last_reviewed=datetime.now(timezone.utc),
+                doc_ids=list(dict.fromkeys((prior.doc_ids if prior else []) + quiz_doc_ids))[-5:],
             ))
 
         # Add topics that were not part of this quiz

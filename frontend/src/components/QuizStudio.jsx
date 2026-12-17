@@ -375,7 +375,7 @@ export default function QuizStudio({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         // Include the questions so grading works even if the server restarted and lost the quiz
-        body: JSON.stringify({ ...submissionPayload, questions: quiz.questions })
+        body: JSON.stringify({ ...submissionPayload, questions: quiz.questions, doc_ids: quiz.doc_ids || [] })
       });
 
       if (res.ok) {

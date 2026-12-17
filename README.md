@@ -67,7 +67,7 @@ flowchart LR
 |---|---|
 | Frontend | React 18, Vite 5, Tailwind CSS, Lucide React, `pdfjs-dist`, HTML5 Canvas |
 | Backend API | FastAPI `0.141.1`, Uvicorn `0.52.4`, Pydantic `2.13.4`, Python `3.12.10` |
-| RAG & Document Parsing | ChromaDB `1.5.9`, `pypdf`, `python-docx`, local 128-d hashed embeddings |
+| RAG & Document Parsing | Okapi BM25 ranking (stemmed, Bengali-aware), section-aware chunking, ChromaDB `1.5.9` index, `pypdf`, `python-docx` |
 | Computer Vision | PyTorch `2.13.0` (`HandwritingMathCNN`), OpenCV `5.0.0.93`, Pillow `12.3.0`, Gemini Vision (optional) |
 | ML & Experiment Tracking | Scikit-Learn `1.9.0`, MLflow `3.15.1`, Pandas, NumPy, Joblib |
 | Containers & CI | Docker, Docker Compose, Nginx `1.27-alpine`, GitHub Actions |
@@ -168,7 +168,7 @@ Outputs are saved to `data/models/evaluation_report.json`.
 ### Observed Failure Cases
 1. **Weak-Topic Classifier False Negative:** On `Regularization & Dropout` (`difficulty=2.0`, `historical_accuracy=0.50`, `days_since_last_review=5`), the model predicted `risk=0.4666` (`< 0.50`) because the single latest attempt was correct (`is_correct=1`), missing the underlying remediation need.
 2. **Weak-Topic Classifier False Positive:** On `Asymptotic Complexity (Big-O)` (`difficulty=2.0`, `is_correct=1`), the model predicted `risk=0.6206` (`>= 0.50`) driven by higher response latency (`106.9s`), over-flagging a topic whose ground-truth label was `0`.
-3. **RAG Lexical Mismatch:** Querying `"binary search time complexity O(log n)"` across combined collections ranked a Chain Rule / Backpropagation chunk ahead of the expected snippet in Top-5 because the local 128-dimensional hashed bag-of-words embedder lacks dense semantic synonym matching.
+3. **RAG Lexical Mismatch:** Querying `"binary search time complexity O(log n)"` across combined collections ranked a Chain Rule / Backpropagation chunk ahead of the expected snippet in Top-5 because the local 128-dimensional hashed bag-of-words embedder lacks dense semantic synonym matching. *Fixed (Dec 2026):* ranking now uses BM25 over section-aware chunks, and this query returns the data-structures notes first; true synonym matching would still need dense embeddings.
 4. **Offline Handwriting Heuristic Without Vision API:** When `GEMINI_API_KEY` is unset and no typed fallback notes are provided, `HandwritingMathCNN` (which uses initialized prototype weights rather than IAM/EMNIST training) combined with question-keyword fallback returned `0.77` even on a blank white image. Full OCR accuracy requires setting `GEMINI_API_KEY` or adding stroke-density gating for empty canvases.
 
 ---

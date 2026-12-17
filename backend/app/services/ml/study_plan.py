@@ -5,7 +5,7 @@ Creates tailored 7-day learning schedules and revision flashcards for flagged we
 
 import re
 import uuid
-from typing import List, Optional
+from typing import Dict, List, Optional
 from datetime import datetime, timezone
 
 from app.models.schemas import (
@@ -84,15 +84,50 @@ def _first_sentences(text: str, n: int = 2) -> str:
     return " ".join(sents[:n])[:400]
 
 
-def notes_flashcards(topics: List[str], doc_ids: Optional[List[str]]) -> List[Flashcard]:
-    """Flashcards for weak topics, written from the student's own notes."""
+def _topic_sources(topic: str) -> List[str]:
+    """Documents a topic was quizzed from, found in the stored quizzes (for records made before
+    mastery remembered its documents)."""
+    try:
+        from app.db.storage import storage
+        found: List[str] = []
+        for quiz in storage.quizzes.values():
+            if quiz.doc_ids and (topic in (quiz.topics or []) or any(q.topic == topic for q in quiz.questions)):
+                found.extend(d for d in quiz.doc_ids if d not in found)
+        return found
+    except Exception:
+        return []
+
+
+def notes_flashcards(topics: List[str], doc_ids: Optional[List[str]],
+                     topic_docs: Optional[Dict[str, List[str]]] = None) -> List[Flashcard]:
+    """Flashcards for weak topics, written from the student's own notes.
+
+    Each topic is looked up only in the document(s) it was quizzed from. Searching every
+    document by topic name is what produced cards about an unrelated PDF (a topic called
+    "Fundamentals of ANNs" matched the word "fundamentals" in a white paper)."""
     from app.services.rag.vector_store import vector_store
     from app.services.llm import generate_json, llm_available
 
+    visible = set(doc_ids or [])
     passages = {}
     for t in topics[:3]:
+        known = (topic_docs or {}).get(t) or _topic_sources(t)
+        sources = [d for d in known if not visible or d in visible]
         try:
-            found = vector_store.query(t, top_k=2, doc_ids=doc_ids) if doc_ids else []
+            if known and not sources:
+                found = []      # its notes are only in the student's browser: never borrow another document
+            elif sources:
+                found = vector_store.query(t, top_k=2, doc_ids=sources)
+                if not found:   # topic name not in the text (e.g. a generated name): use the document's start
+                    from app.db.storage import storage
+                    found = storage.get_document_chunks(sources[0])[:2]
+            elif doc_ids:
+                # Source unknown: accept only a passage that contains most of the topic's words
+                found = vector_store.query(t, top_k=2, doc_ids=doc_ids, min_coverage=0.75)
+                if len({c.doc_id for c in found}) > 1:
+                    found = [c for c in found if c.doc_id == found[0].doc_id]
+            else:
+                found = []
         except Exception:
             found = []
         if found:
@@ -186,7 +221,8 @@ def build_personalized_study_plan(student_profile: StudentMasteryReport,
             break
             
     # Compile recommended flashcards
-    flashcards = notes_flashcards(weak_topics, doc_ids)
+    topic_docs = {r.topic: list(r.doc_ids or []) for r in student_profile.topic_breakdown}
+    flashcards = notes_flashcards(weak_topics, doc_ids, topic_docs)
         
     plan = PersonalizedStudyPlan(
         plan_id=f"plan_{uuid.uuid4().hex[:8]}",

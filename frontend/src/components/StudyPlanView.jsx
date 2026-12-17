@@ -124,7 +124,7 @@ export default function StudyPlanView({ onStartQuizWithTopic, onOpenHandwritingL
               Personalized <span className="gradient-text-emerald">Study Plan</span>
             </h1>
             <p className="text-slate-400 text-sm leading-relaxed">
-              Tailored specifically to your weak concepts ({(studyPlan.weak_topics || []).join(', ') || 'All Core Topics'}). Follow daily micro-sessions to reach concept mastery.
+              Focused on the topics where your mastery is lowest ({(studyPlan.weak_topics || []).join(', ') || 'All Core Topics'}). Follow daily micro-sessions to reach concept mastery.
             </p>
           </div>
 

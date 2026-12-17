@@ -47,7 +47,8 @@ def submit_and_grade_quiz(submission: QuizSubmissionRequest, request: Request):
                 logger.warning("Skipping unparseable question from browser: %s", e)
         if parsed:
             quiz = Quiz(id=submission.quiz_id, title="Quiz", created_at=datetime.now(timezone.utc),
-                        doc_ids=[], topics=list({q.topic for q in parsed}), questions=parsed)
+                        doc_ids=[d for d in (submission.doc_ids or []) if storage.get_document(d)],
+                        topics=list({q.topic for q in parsed}), questions=parsed)
     if not quiz:
         raise HTTPException(status_code=404, detail=f"Quiz {submission.quiz_id} not found")
         
@@ -102,7 +103,8 @@ def submit_and_grade_quiz(submission: QuizSubmissionRequest, request: Request):
     # Save submission report and update knowledge tracking model
     storage.save_submission(report)
     current_profile = storage.get_student_mastery(submission.student_id)
-    updated_profile = knowledge_tracer.evaluate_submission_and_update_profile(report, current_profile)
+    updated_profile = knowledge_tracer.evaluate_submission_and_update_profile(report, current_profile,
+                                                                            doc_ids=quiz.doc_ids)
     storage.save_student_mastery(updated_profile)
     logger.info(
         "Graded quiz '%s' for student '%s': %.2f/%.2f (%.1f%%), weak_topics=%s",

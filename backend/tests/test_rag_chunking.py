@@ -1,0 +1,179 @@
+"""
+Retrieval and chunking tests (December 2026 RAG review).
+Run offline (no Gemini key).
+"""
+
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app.core.config import settings
+settings.GEMINI_API_KEY = ""
+
+from app.models.schemas import DocumentInfo, StudentMasteryReport, TopicMasteryRecord
+from app.services.rag.ingestion import chunk_text, text_from_chunks, CHUNKER_VERSION
+from app.services.rag.vector_store import VectorStore, terms
+from app.services.ml.study_plan import notes_flashcards, build_personalized_study_plan
+from app.db.storage import storage
+
+DL_NOTES = """# Deep Learning Notes
+
+## 1. Fundamentals of ANNs
+
+An artificial neural network is built from layers of neurons. Each neuron computes a weighted sum of its inputs,
+adds a bias and applies an activation function.
+
+## 2. Backpropagation
+
+Backpropagation applies the chain rule to compute the gradient of the loss with respect to every weight:
+dL/dw = delta * a. Gradient descent then updates each weight against its gradient.
+"""
+
+WHITE_PAPER = """1. Vision & Problem Statement
+Humanitarian relief needs fundamentals of identity. Fundamentals of trust are missing in the field.
+Duplicate claims happen when there is no shared registry.
+
+2. Technical Details
+A decentralized identifier anchors the beneficiary identity and a zero-knowledge proof prevents duplicate claims.
+"""
+
+LONG_PARAGRAPH = " ".join(f"Sentence number {i} explains one small idea about convolution kernels." for i in range(120))
+
+
+def _save(doc_id, name, text, owner=None):
+    chunks = chunk_text(text, doc_id=doc_id, doc_name=name)
+    storage.save_document(DocumentInfo(id=doc_id, filename=name, filepath="x", file_type="md", size_bytes=len(text),
+                                       uploaded_at=datetime.now(timezone.utc), num_chunks=len(chunks),
+                                       owner_id=owner), chunks)
+    return chunks
+
+
+def _cleanup(*doc_ids):
+    for d in doc_ids:
+        storage.delete_document_by_id(d)
+
+
+# ---- chunking -------------------------------------------------------------
+
+def test_long_paragraph_is_split_at_sentences():
+    chunks = chunk_text(LONG_PARAGRAPH, doc_id="doc_long0001", doc_name="long.md", chunk_size=120, chunk_overlap=20)
+    assert len(chunks) > 5
+    for c in chunks:
+        assert c.metadata["word_count"] <= 150
+        assert c.content.rstrip().endswith(".")          # never cut mid-sentence
+        assert c.metadata["chunker_version"] == CHUNKER_VERSION
+
+
+def test_chunks_follow_sections_and_record_them():
+    text = "\n\n".join(f"## Topic {n}\n\n" + " ".join(f"Topic {n} fact {i} is stated here." for i in range(30))
+                       for n in ("Alpha", "Beta", "Gamma"))
+    chunks = chunk_text(text, doc_id="doc_sec00001", doc_name="s.md", chunk_size=250, chunk_overlap=30)
+    sections = [c.metadata.get("section") for c in chunks]
+    assert sections == ["Topic Alpha", "Topic Beta", "Topic Gamma"]   # 213 words each: one chunk per section
+    assert all(c.content.startswith("## Topic") for c in chunks)
+
+
+def test_page_footers_are_not_headings():
+    text = "--- Page 3 ---\n1 | P a g e\n\nSome text on the page about relief logistics and supply chains."
+    chunks = chunk_text(text, doc_id="doc_foot0001", doc_name="f.pdf")
+    assert all(c.metadata.get("section") is None for c in chunks)
+
+
+def test_text_can_be_rebuilt_from_overlapping_chunks():
+    chunks = chunk_text(LONG_PARAGRAPH, doc_id="doc_long0002", doc_name="long.md", chunk_size=100, chunk_overlap=30)
+    rebuilt = text_from_chunks(chunks)
+    assert rebuilt.split() == LONG_PARAGRAPH.split()
+
+
+# ---- retrieval ------------------------------------------------------------
+
+def _store(*docs):
+    vs = VectorStore()
+    vs.collection = None
+    vs._hydrated = True
+    for doc_id, name, text in docs:
+        vs.add_chunks(chunk_text(text, doc_id=doc_id, doc_name=name, chunk_size=60, chunk_overlap=10))
+    return vs
+
+
+def test_stemming_matches_word_forms():
+    assert terms("gradients")[0] == terms("gradient")[0]
+    assert terms("neurons")[0] == terms("neuron")[0]
+
+
+def test_bm25_prefers_the_specific_passage():
+    vs = _store(("doc_dl000001", "dl.md", DL_NOTES), ("doc_wp000001", "wp.pdf", WHITE_PAPER))
+    hits = vs.query("how is the gradient of the loss computed with the chain rule", top_k=2)
+    assert hits and hits[0].doc_id == "doc_dl000001" and "chain rule" in hits[0].content
+
+
+def test_unrelated_query_returns_nothing():
+    vs = _store(("doc_dl000002", "dl.md", DL_NOTES))
+    assert vs.query("photosynthesis chlorophyll thylakoid") == []
+
+
+def test_doc_filter_is_respected():
+    vs = _store(("doc_dl000003", "dl.md", DL_NOTES), ("doc_wp000003", "wp.pdf", WHITE_PAPER))
+    hits = vs.query("fundamentals", doc_ids=["doc_dl000003"])
+    assert hits and all(h.doc_id == "doc_dl000003" for h in hits)
+
+
+# ---- flashcards stay on the quiz's document --------------------------------
+
+def test_flashcards_use_the_document_the_topic_came_from():
+    from app.services.rag.vector_store import vector_store
+    _save("doc_dlfc0001", "dl_notes.md", DL_NOTES)
+    _save("doc_wpfc0001", "WhitePaper.pdf", WHITE_PAPER)
+    vector_store.add_chunks(storage.get_document_chunks("doc_dlfc0001"))
+    vector_store.add_chunks(storage.get_document_chunks("doc_wpfc0001"))
+    try:
+        cards = notes_flashcards(["Fundamentals of ANNs"], ["doc_dlfc0001", "doc_wpfc0001"],
+                                 {"Fundamentals of ANNs": ["doc_dlfc0001"]})
+        text = " ".join(c.front_prompt + " " + c.back_solution for c in cards).lower()
+        assert "humanitarian" not in text and "duplicate" not in text
+        assert "neuron" in text
+    finally:
+        _cleanup("doc_dlfc0001", "doc_wpfc0001")
+        vector_store.remove_chunks("doc_dlfc0001")
+        vector_store.remove_chunks("doc_wpfc0001")
+
+
+def test_topic_from_a_browser_only_document_never_borrows_another_document():
+    from app.services.rag.vector_store import vector_store
+    _save("doc_wpfc0002", "WhitePaper.pdf", WHITE_PAPER)
+    vector_store.add_chunks(storage.get_document_chunks("doc_wpfc0002"))
+    try:
+        cards = notes_flashcards(["Fundamentals of trust"], ["doc_wpfc0002"],
+                                 {"Fundamentals of trust": ["doc_not_on_server"]})
+        assert not any("humanitarian" in (c.back_solution or "").lower() for c in cards)
+    finally:
+        _cleanup("doc_wpfc0002")
+        vector_store.remove_chunks("doc_wpfc0002")
+
+
+def test_study_plan_passes_topic_documents():
+    from app.services.rag.vector_store import vector_store
+    _save("doc_dlfc0003", "dl_notes.md", DL_NOTES)
+    _save("doc_wpfc0003", "WhitePaper.pdf", WHITE_PAPER)
+    vector_store.add_chunks(storage.get_document_chunks("doc_dlfc0003"))
+    vector_store.add_chunks(storage.get_document_chunks("doc_wpfc0003"))
+    try:
+        rec = TopicMasteryRecord(topic="Fundamentals of ANNs", mastery_score=0.3, attempts_count=2, correct_count=0,
+                                 predicted_weak_risk=0.7, status="Needs Remediation", doc_ids=["doc_dlfc0003"])
+        profile = StudentMasteryReport(student_id="s", overall_proficiency=0.3, topic_breakdown=[rec],
+                                       weak_topics=["Fundamentals of ANNs"], recommended_focus="", learning_velocity=1)
+        plan = build_personalized_study_plan(profile, doc_ids=["doc_dlfc0003", "doc_wpfc0003"])
+        text = " ".join(c.back_solution for c in plan.recommended_flashcards).lower()
+        assert plan.recommended_flashcards and "humanitarian" not in text
+    finally:
+        _cleanup("doc_dlfc0003", "doc_wpfc0003")
+        vector_store.remove_chunks("doc_dlfc0003")
+        vector_store.remove_chunks("doc_wpfc0003")
+
+
+def test_a_section_longer_than_a_chunk_keeps_its_name():
+    text = "## Alpha\n\n" + " ".join(f"Alpha fact {i} is stated here." for i in range(60)) + "\n\n## Beta\n\nBeta is short."
+    chunks = chunk_text(text, doc_id="doc_sec00002", doc_name="s.md", chunk_size=250, chunk_overlap=30)
+    assert [c.metadata.get("section") for c in chunks] == ["Alpha", "Alpha", "Beta"]

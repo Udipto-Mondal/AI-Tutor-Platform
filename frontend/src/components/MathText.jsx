@@ -19,6 +19,60 @@ function renderMath(src, display) {
   }
 }
 
+// LaTeX written without $ delimiters (Gemini often does this in MCQ options and feedback),
+// e.g. "\\frac{dL}{dw} = \\delta \\cdot a". A run of maths-like words that contains at least one
+// \\command is typeset; ordinary prose around it stays text.
+const CMD_RE = /\\[a-zA-Z]+/;
+const TRAIL_PUNCT_RE = /[.,;:!?]+$/;
+
+function isMathToken(tok) {
+  const core = tok.replace(TRAIL_PUNCT_RE, '');
+  if (!core) return false;
+  if (CMD_RE.test(core)) return true;
+  if (/[{}^_]/.test(core)) return true;
+  if (/^[=+\-*/<>≤≥≈×·()[\]|0-9.,']+$/.test(core)) return true;
+  return /^[a-zA-Z]$/.test(core);
+}
+
+export function splitBareLatex(str) {
+  if (!CMD_RE.test(str)) return [{ type: 'text', value: str }];
+  const tokens = str.split(/(\s+)/);
+  const parts = [];
+  let text = '';
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = tokens[i];
+    if (tok && !/^\s+$/.test(tok) && isMathToken(tok)) {
+      // grow the run over maths tokens and the spaces between them; punctuation ends it
+      let j = i;
+      let end = i;
+      while (j < tokens.length) {
+        const t = tokens[j];
+        if (!t || /^\s+$/.test(t)) { j += 1; continue; }
+        if (!isMathToken(t)) break;
+        end = j;
+        if (TRAIL_PUNCT_RE.test(t)) break;
+        j += 1;
+      }
+      const run = tokens.slice(i, end + 1).join('');
+      const runTokens = tokens.slice(i, end + 1).filter(t => t && !/^\s+$/.test(t));
+      if (runTokens.some(t => CMD_RE.test(t))) {
+        const trail = (run.match(TRAIL_PUNCT_RE) || [''])[0];
+        const body = trail ? run.slice(0, -trail.length) : run;
+        if (text) { parts.push({ type: 'text', value: text }); text = ''; }
+        parts.push({ type: 'math', value: body.trim(), display: false });
+        text = trail;
+        i = end + 1;
+        continue;
+      }
+    }
+    text += tok;
+    i += 1;
+  }
+  if (text) parts.push({ type: 'text', value: text });
+  return parts;
+}
+
 export function splitMath(text) {
   const parts = [];
   let last = 0;
@@ -41,7 +95,8 @@ export function splitMath(text) {
     last = m.index + raw.length;
   }
   if (last < str.length) parts.push({ type: 'text', value: str.slice(last) });
-  return parts;
+  // typeset undelimited LaTeX inside the plain-text parts
+  return parts.flatMap(p => (p.type === 'text' ? splitBareLatex(p.value) : [p]));
 }
 
 export default function MathText({ text, className = '' }) {

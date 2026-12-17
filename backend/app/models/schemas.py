@@ -99,6 +99,7 @@ class QuizSubmissionRequest(BaseModel):
     # The quiz itself, sent by the browser so grading still works after a server restart
     # (the free host wipes stored quizzes) or for a quiz the browser generated offline.
     questions: Optional[List[Dict[str, Any]]] = Field(default=None, max_length=30)  # validated one by one
+    doc_ids: Optional[List[str]] = Field(default=None, max_length=10)  # the quiz's source documents
 
 class QuestionGradeResult(BaseModel):
     question_id: str
@@ -135,6 +136,7 @@ class TopicMasteryRecord(BaseModel):
     predicted_weak_risk: float  # probability of failure
     status: str  # "Mastered", "In Progress", "Needs Review"
     last_reviewed: Optional[datetime] = None
+    doc_ids: List[str] = []  # documents this topic was quizzed from (keeps flashcards on the right notes)
 
 class StudentMasteryReport(BaseModel):
     student_id: str
